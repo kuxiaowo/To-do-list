@@ -183,7 +183,7 @@ class ProjectWorkflowTests(unittest.TestCase):
 
         status, payload = self.request('PUT', '/api/auth/nickname', {'nickname': 'renamed'}, token=token)
         self.assertEqual(status, HTTPStatus.NOT_FOUND)
-        for path in ("/api/auth/password", "/api/feedback"):
+        for path in ("/api/auth/password", "/api/auth/avatar-color"):
             status, _ = self.request("PUT", path, {}, token=token)
             self.assertEqual(status, HTTPStatus.NOT_FOUND)
         refreshed_token = token
@@ -675,6 +675,57 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertTrue(all(item['conflictIds'] == [] for item in overlapping.values()))
 
 
+    def test_feedback_limits_admin_reply_and_permissions(self):
+        admin_token, admin_user = self.register_user('admin', name='Admin')
+        self.make_admin(admin_user['id'])
+        user_token, user = self.register_user('feedback-user')
+
+        status, payload = self.request('GET', '/api/admin/users', token=user_token)
+        self.assertEqual(status, HTTPStatus.FORBIDDEN)
+
+        status, payload = self.request('PUT', '/api/admin/feedback-settings', {
+            'feedbackLimitPerUser': 1,
+        }, token=admin_token)
+        self.assertEqual(status, HTTPStatus.OK, payload)
+        self.assertEqual(payload['feedbackLimitPerUser'], 1)
+
+        status, payload = self.request('POST', '/api/feedback', {'content': 'First feedback'}, token=user_token)
+        self.assertEqual(status, HTTPStatus.CREATED, payload)
+        feedback_id = payload['feedback']['id']
+
+        status, payload = self.request('POST', '/api/feedback', {'content': 'Second feedback'}, token=user_token)
+        self.assertEqual(status, HTTPStatus.CONFLICT)
+        self.assertEqual(payload['error'], 'feedback limit reached')
+
+        status, payload = self.request('PUT', f'/api/admin/feedback/{feedback_id}/reply', {
+            'reply': 'Received',
+        }, token=admin_token)
+        self.assertEqual(status, HTTPStatus.OK, payload)
+        self.assertEqual(payload['feedback']['status'], 'replied')
+
+        status, payload = self.request('POST', '/api/feedback', {'content': 'Second feedback'}, token=user_token)
+        self.assertEqual(status, HTTPStatus.CREATED, payload)
+
+        status, payload = self.request('GET', '/api/admin/users', token=admin_token)
+        self.assertEqual(status, HTTPStatus.OK)
+        listed = {entry['id']: entry for entry in payload['users']}
+        self.assertIn(user['id'], listed)
+
+        status, data = self.request("GET", "/api/admin/feedback", token=admin_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual(data["feedback"][0]["user"]["nickname"], "feedback-user")
+        status, data = self.request("GET", "/api/feedback", token=user_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["feedback"][-1]["adminReply"], "Received")
+        outsider, _ = self.register_user("outsider")
+        self.assertEqual(self.request("GET", "/api/feedback", token=outsider)[1]["feedback"], [])
+        self.assertEqual(self.request("GET", "/api/admin/feedback", token=outsider)[0], 403)
+        self.assertEqual(self.request("DELETE", f"/api/feedback/{feedback_id}", token=outsider)[0], 404)
+        self.assertEqual(self.request("DELETE", f"/api/feedback/{feedback_id}", token=user_token)[0], 200)
+        remaining = data["feedback"][0]["id"]
+        self.assertEqual(self.request("DELETE", f"/api/admin/feedback/{remaining}", token=admin_token)[0], 200)
+
     def test_admin_readonly_timeline_and_user_delete_cascade(self):
         admin_token, admin_user = self.register_user('admin2', name='Admin')
         self.make_admin(admin_user['id'])
@@ -741,6 +792,7 @@ class ProjectWorkflowTests(unittest.TestCase):
             '/api/tasks',
             '/api/schedule-items',
             '/api/habits',
+            '/api/feedback',
             '/api/schedule-config',
         ]:
             self.assertIn(endpoint, api_doc)

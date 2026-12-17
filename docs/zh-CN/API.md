@@ -811,6 +811,78 @@ DELETE /api/habits/{id}
 
 说明：删除习惯会归档该习惯，并删除跨全部日期的所有未完成实例；已完成实例会作为历史记录保留。
 
+## 用户反馈接口
+
+### 获取我的反馈
+
+```http
+GET /api/feedback
+```
+
+响应：
+
+```json
+{
+  "feedback": [],
+  "feedbackLimitPerUser": 10
+}
+```
+
+状态码：
+
+- `200 OK`：获取成功。
+- `401 Unauthorized`：未登录。
+
+### 提交反馈
+
+```http
+POST /api/feedback
+```
+
+请求需携带登录会话 Cookie 和 `X-CSRF-Token` 请求头。Turnstile 令牌需对应 `feedback` 操作。
+
+请求：
+
+```json
+{
+  "content": "希望增加导出功能",
+  "turnstileToken": "<feedback-token>"
+}
+```
+
+响应：
+
+```json
+{
+  "ok": true,
+  "feedback": {}
+}
+```
+
+状态码：
+
+- `201 Created`：提交成功。
+- `400 Bad Request`：内容为空或超过 1000 个字符。
+- `401 Unauthorized`：未登录。
+- `409 Conflict`：未回复反馈数量达到管理员设置的上限。
+
+### 删除我的反馈
+
+```http
+DELETE /api/feedback/{id}
+```
+
+响应：
+
+```json
+{
+  "ok": true,
+  "id": 1
+}
+```
+
+说明：只能删除当前登录用户自己的反馈。
+
 ## AI 助手接口
 
 AI 助手只生成待审批指令，不会在 `/api/ai/...` 接口中直接写入任务。客户端审批执行时仍调用普通任务接口，因此任务接口的后端校验是最终兜底。

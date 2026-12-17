@@ -7,6 +7,7 @@ const SCHEDULE_TEMPLATE_API = '/api/schedule-template';
 const SCHEDULE_DAY_SLOTS_API = '/api/schedule-day-slots';
 const HABITS_API = '/api/habits';
 const ADMIN_API = '/api/admin';
+const FEEDBACK_API = '/api/feedback';
 const AI_CHAT_STREAM_API = '/api/ai/chat-stream';
 const MANAGEBAC_API_BASE = '/api/managebac';
 const MANAGEBAC_HELPER_BASE = 'http://127.0.0.1:27654';
@@ -269,6 +270,11 @@ createApp({
       subjectTemplateDraft: [],
       newSubjectName: '',
       lastSubjectBeforeTemplateEdit: '',
+      feedbackDialogVisible: false,
+      feedbackForm: { content: '' },
+      feedbackItems: [],
+      feedbackLimitPerUser: 10,
+      feedbackLoading: false,
       manageBacDialogVisible: false,
       manageBacLoading: false,
       manageBacImporting: false,
@@ -290,6 +296,14 @@ createApp({
       adminSelectedUserId: '',
       adminEditingUserId: '',
       adminEditingName: '',
+      adminFeedback: [],
+      adminFeedbackTotal: 0,
+      adminFeedbackPage: 1,
+      adminFeedbackPageSize: 50,
+      adminFeedbackLimitDraft: 10,
+      adminFeedbackReplyVisible: false,
+      adminFeedbackActive: null,
+      adminFeedbackReply: '',
       adminTrafficViewOptions: [
         { value: '30d', label: '30天' },
         { value: '7d', label: '7天' },
@@ -413,6 +427,13 @@ createApp({
           text: '底部是已设置截止时间的任务。拖到上方任意日期后，再确认开始时间和持续时间。',
           page: 'daily'
         },
+        {
+          key: 'feedback',
+          target: 'feedback',
+          title: '遇到问题可以反馈',
+          text: '这里可以提交使用问题或改进建议，并查看管理员回复。',
+          page: null
+        }
       ]
     };
   },
@@ -753,6 +774,9 @@ createApp({
     },
     subjectTemplateEditValue() {
       return SUBJECT_TEMPLATE_EDIT_VALUE;
+    },
+    pendingFeedbackCount() {
+      return this.feedbackItems.filter(item => item.status !== 'replied').length;
     },
     manageBacSelectedCount() {
       return this.manageBacSelectedIds.length;
@@ -2262,6 +2286,7 @@ createApp({
         this.adminSelectedUserId = String(this.adminUsers[0].id);
       }
       if (this.adminSection === 'timeline') await this.loadAdminTimeline();
+      if (this.adminSection === 'feedback') await this.loadAdminFeedback(1);
       if (this.adminSection === 'aiUsage') await this.loadAdminAiUsage();
       if (this.adminSection === 'installerDownloads') await this.loadAdminInstallerDownloads();
     },
@@ -2278,6 +2303,7 @@ createApp({
       this.adminSection = section;
       if (section === 'users') await this.loadAdminUsers();
       if (section === 'timeline') await this.loadAdminTimeline();
+      if (section === 'feedback') await this.loadAdminFeedback(1);
       if (section === 'aiUsage') await this.loadAdminAiUsage();
       if (section === 'installerDownloads') await this.loadAdminInstallerDownloads();
     },
@@ -2331,6 +2357,27 @@ createApp({
     },
     async handleAdminUserChange() {
       if (this.adminSection === 'timeline') await this.loadAdminTimeline();
+    },
+    async loadAdminFeedback(page = this.adminFeedbackPage) {
+      if (!this.isAdmin) {
+        this.adminFeedback = [];
+        this.adminFeedbackTotal = 0;
+        return;
+      }
+      this.adminLoading = true;
+      try {
+        const url = `${ADMIN_API}/feedback?page=${page}&pageSize=${this.adminFeedbackPageSize}`;
+        const payload = await this.apiJson(url, { cache: 'no-store' });
+        this.adminFeedback = Array.isArray(payload.feedback) ? payload.feedback : [];
+        this.adminFeedbackTotal = Number(payload.total || 0);
+        this.adminFeedbackPage = Number(payload.page || page);
+        this.feedbackLimitPerUser = Number(payload.feedbackLimitPerUser || this.feedbackLimitPerUser);
+        this.adminFeedbackLimitDraft = this.feedbackLimitPerUser;
+      } catch (error) {
+        ElementPlus.ElMessage.error(`反馈读取失败：${error.message}`);
+      } finally {
+        this.adminLoading = false;
+      }
     },
     normalizeAiLimitDraft(limit) {
       const windowHours = Number(limit && limit.windowHours);
@@ -2669,6 +2716,84 @@ createApp({
         }
       }).catch(() => {});
     },
+    async saveAdminFeedbackLimit() {
+      if (!this.isAdmin) return;
+      const feedbackLimitPerUser = Number(this.adminFeedbackLimitDraft);
+      if (!Number.isInteger(feedbackLimitPerUser) || feedbackLimitPerUser < 1 || feedbackLimitPerUser > 1000) {
+        ElementPlus.ElMessage.warning('未回复反馈上限必须是 1 到 1000 之间的整数。');
+        return;
+      }
+      this.adminLoading = true;
+      try {
+        const payload = await this.apiJson(`${ADMIN_API}/feedback-settings`, {
+          method: 'PUT',
+          body: JSON.stringify({ feedbackLimitPerUser })
+        });
+        this.feedbackLimitPerUser = Number(payload.feedbackLimitPerUser || feedbackLimitPerUser);
+        this.adminFeedbackLimitDraft = this.feedbackLimitPerUser;
+        ElementPlus.ElMessage.success('未回复反馈上限已更新。');
+      } catch (error) {
+        ElementPlus.ElMessage.error(`未回复反馈上限保存失败：${error.message}`);
+      } finally {
+        this.adminLoading = false;
+      }
+    },
+    openAdminFeedbackReply(row) {
+      if (!this.isAdmin || !row) return;
+      this.adminFeedbackActive = row;
+      this.adminFeedbackReply = row.adminReply || '';
+      this.adminFeedbackReplyVisible = true;
+    },
+    async saveAdminFeedbackReply() {
+      if (!this.isAdmin || !this.adminFeedbackActive) return;
+      const reply = this.adminFeedbackReply.trim();
+      if (!reply) {
+        ElementPlus.ElMessage.warning('回复内容不能为空。');
+        return;
+      }
+      this.adminLoading = true;
+      try {
+        await this.apiJson(`${ADMIN_API}/feedback/${encodeURIComponent(this.adminFeedbackActive.id)}/reply`, {
+          method: 'PUT',
+          body: JSON.stringify({ reply })
+        });
+        this.adminFeedbackReplyVisible = false;
+        this.adminFeedbackActive = null;
+        this.adminFeedbackReply = '';
+        await this.loadAdminFeedback(this.adminFeedbackPage);
+        ElementPlus.ElMessage.success('反馈回复已保存。');
+      } catch (error) {
+        ElementPlus.ElMessage.error(`回复保存失败：${error.message}`);
+      } finally {
+        this.adminLoading = false;
+      }
+    },
+    deleteAdminFeedback(row) {
+      if (!this.isAdmin || !row) return;
+      ElementPlus.ElMessageBox.confirm(
+        `确定删除这条反馈？用户「${row.user ? `${row.user.name}（${row.user.nickname}）` : row.userId}」提交的内容会被删除。`,
+        '删除反馈',
+        {
+          confirmButtonText: '删除',
+          cancelButtonText: '取消',
+          type: 'warning'
+        }
+      ).then(async () => {
+        this.adminLoading = true;
+        try {
+          await this.apiJson(`${ADMIN_API}/feedback/${encodeURIComponent(row.id)}`, { method: 'DELETE' });
+          const nextPage = this.adminFeedback.length <= 1 && this.adminFeedbackPage > 1
+            ? this.adminFeedbackPage - 1
+            : this.adminFeedbackPage;
+          await this.loadAdminFeedback(nextPage);
+          ElementPlus.ElMessage.success('反馈已删除。');
+        } catch (error) {
+          ElementPlus.ElMessage.error(`删除反馈失败：${error.message}`);
+        } finally {
+          this.adminLoading = false;
+        }
+      }).catch(() => {});
+    },
     async loadAdminTimeline() {
       if (!this.isAdmin || !this.adminSelectedUserId) {
         this.tasks = [];
@@ -2741,6 +2866,90 @@ createApp({
       const color = user && user.avatarColor ? String(user.avatarColor).toLowerCase() : '';
       return { background: this.isValidHexColor(color) ? color : DEFAULT_AVATAR_COLOR };
     },
+    async openFeedbackDialog() {
+      if (!this.currentUser) {
+        ElementPlus.ElMessage.warning('请先登录后再提交反馈。');
+        return;
+      }
+      this.accountMenuOpen = false;
+      this.feedbackDialogVisible = true;
+      await this.loadFeedback();
+    },
+    async loadFeedback() {
+      if (!this.currentUser) {
+        this.feedbackItems = [];
+        return;
+      }
+      this.feedbackLoading = true;
+      try {
+        const payload = await this.apiJson(FEEDBACK_API, { cache: 'no-store' });
+        this.feedbackItems = Array.isArray(payload.feedback) ? payload.feedback : [];
+        this.feedbackLimitPerUser = Number(payload.feedbackLimitPerUser || this.feedbackLimitPerUser);
+      } catch (error) {
+        ElementPlus.ElMessage.error(`反馈读取失败：${error.message}`);
+      } finally {
+        this.feedbackLoading = false;
+      }
+    },
+    async submitFeedback() {
+      if (!this.currentUser) {
+        ElementPlus.ElMessage.warning('请先登录后再提交反馈。');
+        return;
+      }
+      const content = this.feedbackForm.content.trim();
+      if (!content) {
+        ElementPlus.ElMessage.warning('反馈内容不能为空。');
+        return;
+      }
+      if (this.pendingFeedbackCount >= this.feedbackLimitPerUser) {
+        ElementPlus.ElMessage.warning(`每个用户未回复的反馈不能超过 ${this.feedbackLimitPerUser} 条。`);
+        return;
+      }
+      this.feedbackLoading = true;
+      try {
+        const turnstileToken = await getTurnstileToken('feedback');
+        await this.apiJson(FEEDBACK_API, {
+          method: 'POST',
+          body: JSON.stringify({ content, turnstileToken })
+        });
+        this.feedbackForm.content = '';
+        await this.loadFeedback();
+        ElementPlus.ElMessage.success('反馈已提交。');
+      } catch (error) {
+        ElementPlus.ElMessage.error(`反馈提交失败：${error.message}`);
+      } finally {
+        this.feedbackLoading = false;
+      }
+    },
+    deleteFeedback(item) {
+      if (!this.currentUser || !item) return;
+      ElementPlus.ElMessageBox.confirm(
+        '确定删除这条反馈？删除后管理员回复也会一起移除。',
+        '删除反馈',
+        {
+          confirmButtonText: '删除',
+          cancelButtonText: '取消',
+          type: 'warning'
+        }
+      ).then(async () => {
+        this.feedbackLoading = true;
+        try {
+          await this.apiJson(`${FEEDBACK_API}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+          await this.loadFeedback();
+          ElementPlus.ElMessage.success('反馈已删除。');
+        } catch (error) {
+          ElementPlus.ElMessage.error(`反馈删除失败：${error.message}`);
+        } finally {
+          this.feedbackLoading = false;
+        }
+      }).catch(() => {});
+    },
+    feedbackStatusLabel(status) {
+      return status === 'replied' ? '已回复' : '待回复';
+    },
+    feedbackStatusType(status) {
+      return status === 'replied' ? 'success' : 'warning';
+    },
     async logout() {
       if (this.currentUser) {
         await this.apiJson(`${AUTH_API}/logout`, { method: 'POST' }).catch(() => {});
@@ -2755,6 +2964,12 @@ createApp({
       this.adminSelectedUserId = '';
       this.adminEditingUserId = '';
       this.adminEditingName = '';
+      this.adminFeedback = [];
+      this.adminFeedbackTotal = 0;
+      this.adminFeedbackLimitDraft = 10;
+      this.adminFeedbackReplyVisible = false;
+      this.adminFeedbackActive = null;
+      this.adminFeedbackReply = '';
       this.adminAiUsageView = '7d';
       this.adminAiUsageHoverPoint = null;
       this.adminAiUsageUsersTotal = 0;
@@ -2806,6 +3021,10 @@ createApp({
         users: []
       };
       this.resetSubjectTemplateState();
+      this.feedbackDialogVisible = false;
+      this.feedbackForm.content = '';
+      this.feedbackItems = [];
+      this.feedbackLimitPerUser = 10;
       this.manageBacDialogVisible = false;
       this.manageBacMethod = 'credentials';
       this.manageBacConnected = false;

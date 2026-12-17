@@ -165,6 +165,8 @@ PASSWORD_ITERATIONS = 260_000
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 SESSION_REFRESH_INTERVAL_SECONDS = 60 * 60
 DB_BUSY_TIMEOUT_MS = 5_000
+DEFAULT_FEEDBACK_LIMIT_PER_USER = 10
+FEEDBACK_LIMIT_SETTING_KEY = 'feedback_limit_per_user'
 AI_TOKEN_LIMIT_SETTING_KEY = 'ai_token_limit_global'
 INSTALLER_DOWNLOAD_LIMIT_SETTING_KEY = 'managebac_installer_download_limit_global'
 DEFAULT_AI_TOKEN_WINDOW_HOURS = 24
@@ -542,6 +544,22 @@ def init_db() -> None:
             )
             '''
         )
+        conn.execute(
+            '''
+            CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                admin_reply TEXT NOT NULL DEFAULT '',
+                replied_by INTEGER,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(replied_by) REFERENCES users(id) ON DELETE SET NULL
+            )
+            '''
+        )
         conn.execute('''CREATE TABLE IF NOT EXISTS managebac_failures (
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             created_at TEXT NOT NULL
@@ -641,6 +659,13 @@ def init_db() -> None:
             INSERT OR IGNORE INTO app_settings (key, value, updated_at)
             VALUES (?, ?, ?)
             ''',
+            (FEEDBACK_LIMIT_SETTING_KEY, str(DEFAULT_FEEDBACK_LIMIT_PER_USER), now_iso()),
+        )
+        conn.execute(
+            '''
+            INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ''',
             (
                 AI_TOKEN_LIMIT_SETTING_KEY,
                 json.dumps({
@@ -711,6 +736,7 @@ def init_db() -> None:
             '''
         )
         conn.execute('CREATE INDEX IF NOT EXISTS idx_habits_user_active_archived ON habits(user_id, active, archived)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_feedback_user_created ON feedback(user_id, created_at)')
         conn.commit()
 
 
@@ -1477,6 +1503,45 @@ def public_habit(row: sqlite3.Row) -> dict:
     }
 
 
+def public_feedback(row: sqlite3.Row, include_user: bool = False) -> dict:
+    payload = {
+        'id': row['id'],
+        'userId': row['user_id'],
+        'content': row['content'],
+        'adminReply': row['admin_reply'],
+        'repliedBy': row['replied_by'],
+        'status': row['status'],
+        'createdAt': row['created_at'],
+        'updatedAt': row['updated_at'],
+    }
+    if include_user:
+        payload['user'] = {
+            'id': row['user_id'],
+            'username': row['user_name'],
+            'nickname': row['user_nickname'],
+        }
+    return payload
+
+
+def get_feedback_limit(conn: sqlite3.Connection) -> int:
+    row = conn.execute('SELECT value FROM app_settings WHERE key = ?', (FEEDBACK_LIMIT_SETTING_KEY,)).fetchone()
+    if not row:
+        return DEFAULT_FEEDBACK_LIMIT_PER_USER
+    try:
+        return max(1, int(row['value']))
+    except (TypeError, ValueError):
+        return DEFAULT_FEEDBACK_LIMIT_PER_USER
+
+
+def set_feedback_limit(conn: sqlite3.Connection, limit: int) -> None:
+    conn.execute(
+        '''
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        ''',
+        (FEEDBACK_LIMIT_SETTING_KEY, str(limit), now_iso()),
+    )
 
 
 def default_ai_token_limit() -> dict:
@@ -2268,6 +2333,8 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_get_schedule_config()
         if path == '/api/subject-template':
             return self.handle_get_subject_template()
+        if path == '/api/feedback':
+            return self.handle_list_feedback()
         if path == '/api/auth/me':
             return self.handle_auth_me()
         if path == '/api/managebac/session':
@@ -2316,6 +2383,8 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_create_schedule_item()
         if path == '/api/habits':
             return self.handle_create_habit()
+        if path == '/api/feedback':
+            return self.handle_create_feedback()
         if path.startswith('/api/'):
             return self.write_json({'error': 'not found'}, status=HTTPStatus.NOT_FOUND)
         self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
@@ -2331,6 +2400,10 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_admin_update_user_ai_token_limit(parts[3])
         if len(parts) == 5 and parts[:3] == ['api', 'admin', 'users'] and parts[4] == 'installer-download-limit':
             return self.handle_admin_update_user_installer_download_limit(parts[3])
+        if path == '/api/admin/feedback-settings':
+            return self.handle_admin_update_feedback_settings()
+        if len(parts) == 5 and parts[:3] == ['api', 'admin', 'feedback'] and parts[4] == 'reply':
+            return self.handle_admin_reply_feedback(parts[3])
         if path.startswith('/api/tasks/'):
             return self.handle_update_task(path.rsplit('/', 1)[-1])
         if path.startswith('/api/schedule-items/'):
@@ -2350,10 +2423,14 @@ class TodoHandler(SimpleHTTPRequestHandler):
     def do_DELETE(self):
         path = urlparse(self.path).path
         parts = path.strip('/').split('/')
+        if len(parts) == 4 and parts[:3] == ['api', 'admin', 'feedback']:
+            return self.handle_admin_delete_feedback(parts[3])
         if len(parts) == 5 and parts[:3] == ['api', 'admin', 'users'] and parts[4] == 'ai-token-limit':
             return self.handle_admin_clear_user_ai_token_limit(parts[3])
         if len(parts) == 5 and parts[:3] == ['api', 'admin', 'users'] and parts[4] == 'installer-download-limit':
             return self.handle_admin_clear_user_installer_download_limit(parts[3])
+        if len(parts) == 3 and parts[:2] == ['api', 'feedback']:
+            return self.handle_delete_feedback(parts[2])
         if path == '/api/managebac/session':
             return self.handle_managebac_disconnect()
         if path.startswith('/api/admin/users/'):
@@ -3515,6 +3592,10 @@ class TodoHandler(SimpleHTTPRequestHandler):
         parts = path.strip('/').split('/')
         if parts == ['api', 'admin', 'users']:
             return self.handle_admin_users()
+        if parts == ['api', 'admin', 'feedback']:
+            return self.handle_admin_feedback()
+        if parts == ['api', 'admin', 'feedback-settings']:
+            return self.handle_admin_feedback_settings()
         if parts == ['api', 'admin', 'ai-usage', 'summary']:
             return self.handle_admin_ai_usage_summary()
         if parts == ['api', 'admin', 'installer-downloads', 'summary']:
@@ -4085,6 +4166,176 @@ class TodoHandler(SimpleHTTPRequestHandler):
             ]
         })
 
+    def handle_admin_feedback(self):
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            page = max(1, int(query.get('page', ['1'])[0]))
+            page_size = min(100, max(1, int(query.get('pageSize', ['50'])[0])))
+        except ValueError:
+            return self.write_json({'error': 'invalid pagination'}, status=HTTPStatus.BAD_REQUEST)
+        offset = (page - 1) * page_size
+        with get_db() as conn:
+            feedback_limit = get_feedback_limit(conn)
+            total = conn.execute('SELECT COUNT(*) FROM feedback').fetchone()[0]
+            rows = conn.execute(
+                '''
+                SELECT feedback.id, feedback.user_id, feedback.content, feedback.admin_reply,
+                       feedback.replied_by, feedback.status, feedback.created_at, feedback.updated_at,
+                       users.username AS user_name, users.nickname AS user_nickname
+                FROM feedback
+                JOIN users ON users.id = feedback.user_id
+                ORDER BY feedback.created_at DESC, feedback.id DESC
+                LIMIT ? OFFSET ?
+                ''',
+                (page_size, offset),
+            ).fetchall()
+        return self.write_json({
+            'feedback': [public_feedback(row, include_user=True) for row in rows],
+            'total': total,
+            'page': page,
+            'pageSize': page_size,
+            'feedbackLimitPerUser': feedback_limit,
+        })
+
+    def handle_admin_feedback_settings(self):
+        with get_db() as conn:
+            feedback_limit = get_feedback_limit(conn)
+        return self.write_json({'feedbackLimitPerUser': feedback_limit})
+
+    def handle_admin_update_feedback_settings(self):
+        admin = self.require_admin()
+        if not admin:
+            return
+        payload = self.read_json_body()
+        if payload is None:
+            return
+        try:
+            feedback_limit = int(payload.get('feedbackLimitPerUser'))
+        except (TypeError, ValueError):
+            return self.write_json({'error': 'invalid feedback limit', 'message': '未回复反馈上限必须是数字。'}, status=HTTPStatus.BAD_REQUEST)
+        if feedback_limit < 1 or feedback_limit > 1000:
+            return self.write_json({'error': 'feedback limit out of range', 'message': '未回复反馈上限必须在 1 到 1000 之间。'}, status=HTTPStatus.BAD_REQUEST)
+
+        with get_db() as conn:
+            old_limit = get_feedback_limit(conn)
+            detail = {'oldPendingLimit': old_limit, 'newPendingLimit': feedback_limit}
+            if isinstance(conn, D1GatewayConnection):
+                statements = [{'sql': '''INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at''',
+                    'params': [FEEDBACK_LIMIT_SETTING_KEY, str(feedback_limit), now_iso()]}]
+                if old_limit != feedback_limit:
+                    statements.append(self.operation_log_statement(int(admin['id']), int(admin['id']),
+                        'admin.feedback.limit_update', 'setting', FEEDBACK_LIMIT_SETTING_KEY, detail))
+                conn.batch(statements)
+            else:
+                set_feedback_limit(conn, feedback_limit)
+                if old_limit != feedback_limit:
+                    self.log_operation(conn, int(admin['id']), int(admin['id']),
+                        'admin.feedback.limit_update', 'setting', FEEDBACK_LIMIT_SETTING_KEY, detail)
+                conn.commit()
+        return self.write_json({'ok': True, 'feedbackLimitPerUser': feedback_limit})
+
+    def handle_admin_reply_feedback(self, feedback_id_text: str):
+        admin = self.require_admin()
+        if not admin:
+            return
+        try:
+            feedback_id = int(feedback_id_text)
+        except ValueError:
+            return self.write_json({'error': 'invalid feedback id'}, status=HTTPStatus.BAD_REQUEST)
+        payload = self.read_json_body()
+        if payload is None:
+            return
+        reply = str(payload.get('reply', '')).strip()
+        if not reply:
+            return self.write_json({'error': 'reply is required', 'message': '回复内容不能为空。'}, status=HTTPStatus.BAD_REQUEST)
+        if len(reply) > 1000:
+            return self.write_json({'error': 'reply is too long', 'message': '回复内容不能超过 1000 个字符。'}, status=HTTPStatus.BAD_REQUEST)
+        now = now_iso()
+        with get_db() as conn:
+            row = conn.execute('SELECT id, user_id, content, updated_at FROM feedback WHERE id = ?', (feedback_id,)).fetchone()
+            if not row:
+                return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
+            update_sql = '''
+                UPDATE feedback
+                SET admin_reply = ?, replied_by = ?, status = 'replied', updated_at = ?
+                WHERE id = ? AND updated_at = ?
+            '''
+            if isinstance(conn, D1GatewayConnection):
+                results = conn.batch([
+                    {'sql': update_sql, 'params': [reply, admin['id'], now, feedback_id, row['updated_at']]},
+                    self.operation_log_statement(
+                        int(admin['id']), int(row['user_id']), 'admin.feedback.reply',
+                        'feedback', str(feedback_id),
+                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ? AND updated_at = ?)',
+                        where_params=(feedback_id, now), created_at=now,
+                    ),
+                ])
+                if results[0].rowcount != 1:
+                    return self.write_json({'error': 'feedback was modified concurrently'}, status=HTTPStatus.CONFLICT)
+            else:
+                conn.execute(update_sql.replace(' AND updated_at = ?', ''), (reply, admin['id'], now, feedback_id))
+                self.log_operation(
+                    conn, int(admin['id']), int(row['user_id']), 'admin.feedback.reply',
+                    'feedback', str(feedback_id),
+                )
+                conn.commit()
+            updated = conn.execute(
+                '''
+                SELECT feedback.id, feedback.user_id, feedback.content, feedback.admin_reply,
+                       feedback.replied_by, feedback.status, feedback.created_at, feedback.updated_at,
+                       users.username AS user_name, users.nickname AS user_nickname
+                FROM feedback
+                JOIN users ON users.id = feedback.user_id
+                WHERE feedback.id = ?
+                ''',
+                (feedback_id,),
+            ).fetchone()
+        return self.write_json({'ok': True, 'feedback': public_feedback(updated, include_user=True)})
+
+    def handle_admin_delete_feedback(self, feedback_id_text: str):
+        admin = self.require_admin()
+        if not admin:
+            return
+        try:
+            feedback_id = int(feedback_id_text)
+        except ValueError:
+            return self.write_json({'error': 'invalid feedback id'}, status=HTTPStatus.BAD_REQUEST)
+
+        with get_db() as conn:
+            row = conn.execute(
+                '''
+                SELECT feedback.id, feedback.user_id, feedback.content, feedback.admin_reply,
+                       users.username AS user_name, users.nickname AS user_nickname
+                FROM feedback
+                JOIN users ON users.id = feedback.user_id
+                WHERE feedback.id = ?
+                ''',
+                (feedback_id,),
+            ).fetchone()
+            if not row:
+                return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
+            if isinstance(conn, D1GatewayConnection):
+                results = conn.batch([
+                    self.operation_log_statement(
+                        int(admin['id']), int(row['user_id']), 'admin.feedback.delete',
+                        'feedback', str(feedback_id),
+                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ?)',
+                        where_params=(feedback_id,),
+                    ),
+                    {'sql': 'DELETE FROM feedback WHERE id = ?', 'params': [feedback_id]},
+                ])
+                if results[-1].rowcount != 1:
+                    return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
+            else:
+                conn.execute('DELETE FROM feedback WHERE id = ?', (feedback_id,))
+                self.log_operation(
+                    conn, int(admin['id']), int(row['user_id']), 'admin.feedback.delete',
+                    'feedback', str(feedback_id),
+                )
+                conn.commit()
+        return self.write_json({'ok': True, 'id': feedback_id})
+
     def handle_admin_delete_user(self, user_id_text: str):
         admin = self.require_admin()
         if not admin:
@@ -4176,6 +4427,146 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
             config = self.fetch_schedule_config_for_user(conn, user_id)
         return self.write_json({**config, 'readOnly': True, 'user': public_user(user)})
+
+    def handle_list_feedback(self):
+        user = self.require_user()
+        if not user:
+            return
+        with get_db() as conn:
+            feedback_limit = get_feedback_limit(conn)
+            rows = conn.execute(
+                '''
+                SELECT id, user_id, content, admin_reply, replied_by, status, created_at, updated_at
+                FROM feedback
+                WHERE user_id = ?
+                ORDER BY created_at DESC, id DESC
+                ''',
+                (user['id'],),
+            ).fetchall()
+        return self.write_json({
+            'feedback': [public_feedback(row) for row in rows],
+            'feedbackLimitPerUser': feedback_limit,
+        })
+
+    def handle_create_feedback(self):
+        user = self.require_user()
+        if not user:
+            return
+        payload = self.read_json_body()
+        if payload is None:
+            return
+        try:
+            verified = verify_turnstile(str(payload.get('turnstileToken') or ''), 'feedback')
+        except TurnstileUnavailable:
+            return self.write_json({'error': 'turnstile unavailable', 'message': '人机验证暂不可用。'}, status=HTTPStatus.SERVICE_UNAVAILABLE)
+        if not verified:
+            return self.write_json({'error': 'turnstile failed', 'message': '请完成人机验证后重试。'}, status=HTTPStatus.BAD_REQUEST)
+        content = str(payload.get('content', '')).strip()
+        if not content:
+            return self.write_json({'error': 'content is required', 'message': '反馈内容不能为空。'}, status=HTTPStatus.BAD_REQUEST)
+        if len(content) > 1000:
+            return self.write_json({'error': 'content is too long', 'message': '反馈内容不能超过 1000 个字符。'}, status=HTTPStatus.BAD_REQUEST)
+        now = now_iso()
+        with get_db() as conn:
+            if not isinstance(conn, D1GatewayConnection):
+                conn.execute("BEGIN IMMEDIATE")
+            feedback_limit = get_feedback_limit(conn)
+            feedback_count = conn.execute(
+                "SELECT COUNT(*) FROM feedback WHERE user_id = ? AND status != 'replied'",
+                (user['id'],),
+            ).fetchone()[0]
+            if int(feedback_count) >= feedback_limit:
+                return self.write_json(
+                    {
+                        'error': 'feedback limit reached',
+                        'message': f'每个用户未回复的反馈不能超过 {feedback_limit} 条，请等待管理员回复或删除旧反馈。',
+                    },
+                    status=HTTPStatus.CONFLICT,
+                )
+            if isinstance(conn, D1GatewayConnection):
+                feedback_id = secrets.randbelow(2**62 - 1) + 1
+                results = conn.batch([
+                    {
+                        'sql': '''INSERT INTO feedback
+                            (id, user_id, content, admin_reply, replied_by, status, created_at, updated_at)
+                            SELECT ?, ?, ?, '', NULL, 'pending', ?, ?
+                            WHERE (SELECT COUNT(*) FROM feedback
+                                   WHERE user_id = ? AND status != 'replied') < ?''',
+                        'params': [feedback_id, user['id'], content, now, now, user['id'], feedback_limit],
+                    },
+                    self.operation_log_statement(
+                        int(user['id']), int(user['id']), 'feedback.create', 'feedback',
+                        str(feedback_id),
+                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ? AND user_id = ?)',
+                        where_params=(feedback_id, user['id']), created_at=now,
+                    ),
+                ])
+                if results[0].rowcount != 1:
+                    return self.write_json(
+                        {'error': 'feedback limit reached', 'message': f'每个用户未回复的反馈不能超过 {feedback_limit} 条，请等待管理员回复或删除旧反馈。'},
+                        status=HTTPStatus.CONFLICT,
+                    )
+            else:
+                cursor = conn.execute(
+                    '''
+                    INSERT INTO feedback (user_id, content, admin_reply, replied_by, status, created_at, updated_at)
+                    VALUES (?, ?, '', NULL, 'pending', ?, ?)
+                    ''',
+                    (user['id'], content, now, now),
+                )
+                feedback_id = cursor.lastrowid
+                self.log_operation(
+                    conn, int(user['id']), int(user['id']), 'feedback.create',
+                    'feedback', str(feedback_id),
+                )
+                conn.commit()
+            row = conn.execute(
+                '''
+                SELECT id, user_id, content, admin_reply, replied_by, status, created_at, updated_at
+                FROM feedback
+                WHERE id = ?
+                ''',
+                (feedback_id,),
+            ).fetchone()
+        return self.write_json({'ok': True, 'feedback': public_feedback(row)}, status=HTTPStatus.CREATED)
+
+    def handle_delete_feedback(self, feedback_id_text: str):
+        user = self.require_user()
+        if not user:
+            return
+        try:
+            feedback_id = int(feedback_id_text)
+        except ValueError:
+            return self.write_json({'error': 'invalid feedback id'}, status=HTTPStatus.BAD_REQUEST)
+
+        with get_db() as conn:
+            row = conn.execute(
+                'SELECT id, user_id, content, admin_reply FROM feedback WHERE id = ? AND user_id = ?',
+                (feedback_id, user['id']),
+            ).fetchone()
+            if not row:
+                return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
+            if isinstance(conn, D1GatewayConnection):
+                results = conn.batch([
+                    self.operation_log_statement(
+                        int(user['id']), int(user['id']), 'feedback.delete', 'feedback',
+                        str(feedback_id),
+                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ? AND user_id = ?)',
+                        where_params=(feedback_id, user['id']),
+                    ),
+                    {'sql': 'DELETE FROM feedback WHERE id = ? AND user_id = ?',
+                     'params': [feedback_id, user['id']]},
+                ])
+                if results[-1].rowcount != 1:
+                    return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
+            else:
+                conn.execute('DELETE FROM feedback WHERE id = ? AND user_id = ?', (feedback_id, user['id']))
+                self.log_operation(
+                    conn, int(user['id']), int(user['id']), 'feedback.delete',
+                    'feedback', str(feedback_id),
+                )
+                conn.commit()
+        return self.write_json({'ok': True, 'id': feedback_id})
 
     def handle_ai_chat(self):
         user = self.require_user()

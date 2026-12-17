@@ -132,6 +132,16 @@ class D1GatewayContractTests(unittest.TestCase):
 
 
 
+    def test_d1_feedback_limit_is_enforced_by_conditional_insert(self):
+        source = Path(__file__).resolve().parents[1].joinpath("server.py").read_text(encoding="utf-8")
+        start = source.index("    def handle_create_feedback(")
+        end = source.index("\n    def handle_delete_feedback(", start)
+        function = source[start:end]
+        self.assertIn("SELECT ?, ?, ?, '', NULL, 'pending', ?, ?", function)
+        self.assertIn("status != 'replied') < ?", function)
+        self.assertIn("results = conn.batch([", function)
+        self.assertIn("if results[0].rowcount != 1", function)
+
     def test_d1_admin_user_delete_is_one_batch(self):
         source = Path(__file__).resolve().parents[1].joinpath("server.py").read_text(encoding="utf-8")
         start = source.index("    def handle_admin_delete_user(")

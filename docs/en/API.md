@@ -811,6 +811,78 @@ Response:
 
 Note: Deleting a habit archives it and deletes all incomplete instances across every date. Completed instances are retained as historical records.
 
+## User feedback interface
+
+### Get my feedback
+
+```http
+GET /api/feedback
+```
+
+Response:
+
+```json
+{
+  "feedback": [],
+  "feedbackLimitPerUser": 10
+}
+```
+
+Status code:
+
+- `200 OK`: Obtained successfully.
+- `401 Unauthorized`: Not logged in.
+
+### Submit feedback
+
+```http
+POST /api/feedback
+```
+
+Send the session cookie and the `X-CSRF-Token` header. Use a Turnstile token for the `feedback` action.
+
+Request:
+
+```json
+{
+  "content": "Hope to add export function",
+  "turnstileToken": "<feedback-token>"
+}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "feedback": {}
+}
+```
+
+Status code:
+
+- `201 Created`: Submission successful.
+- `400 Bad Request`: Content is empty or exceeds 1000 characters.
+- `401 Unauthorized`: Not logged in.
+- `409 Conflict`: The number of unanswered feedback reaches the upper limit set by the administrator.
+
+### Delete my feedback
+
+```http
+DELETE /api/feedback/{id}
+```
+
+Response:
+
+```json
+{
+  "ok": true,
+  "id": 1
+}
+```
+
+Note: Only the currently logged in user's own feedback can be deleted.
+
 ## AI assistant interface
 
 The AI assistant only generates instructions to be approved and does not directly write tasks in the `/api/ai/...` interface. The client still calls the common task interface during approval execution, so the back-end verification of the task interface is the final guarantee.
