@@ -94,7 +94,6 @@ TODO_OIDC_CLIENT_ID=todo
 TODO_OIDC_CLIENT_SECRET=replace-with-registered-client-secret
 TODO_OIDC_REDIRECT_URI=https://todolist.nethub.wiki/auth/callback
 TODO_SESSION_COOKIE_SECURE=true
-TODO_LEGACY_AUTH_ENABLED=false
 DEEPSEEK_API_KEY=your-deepseek-api-key
 DEEPSEEK_MODEL=deepseek-v4-flash
 DEEPSEEK_TIMEOUT_SECONDS=20
@@ -242,15 +241,7 @@ Cookie: todo_session=<opaque-token>
 X-CSRF-Token: <csrf-token>
 ```
 
-生产硬切换前，先在 Accounts 中导入旧账号并导出映射，然后离线备份 TodoList 数据库并执行：
-
-```bash
-conda run -n todo-list python scripts/apply_accounts_mapping.py \
-  --database data/todo-list.db \
-  --mapping /secure/path/accounts-mapping.json
-```
-
-映射必须覆盖全部本站用户。脚本事务化保留本地用户 ID、角色和业务数据，把旧密码移入归档表，清空旧会话，并可用同一映射重复执行。
+启用前配置空 SQLite 文件。本站按 sub 识别账号，在登录和后续状态检查时同步用户名与已生效的昵称。
 
 ## 数据说明
 

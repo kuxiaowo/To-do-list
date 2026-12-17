@@ -15,7 +15,7 @@ This document records the security boundaries, deployment recommendations, and r
 - Sign-in uses Accounts OIDC Authorization Code with PKCE S256; the client secret stays on the backend.
 - The site uses a random opaque `HttpOnly + SameSite=Lax` cookie, with `Secure` enabled in production. Only the session-token hash is stored in SQLite and no credential is stored in `localStorage`.
 - Mutating cookie-authenticated requests require `X-CSRF-Token`. Server sessions expire after 7 days by default and slide on protected access.
-- Local password registration, login, and password changes are closed after hard cutover; legacy PBKDF2 hashes may only be moved into the non-login archive.
+- Only Accounts manages credentials and nickname review.
 - The callback validates the RS256 signature, issuer, audience, nonce, expiry, and the UserInfo `sub`; state and the authorization flow record are one-time use.
 - Back-Channel Logout validates signature, event, audience, time, and `jti`, then revokes local sessions by central `sid` or `sub`.
 
@@ -23,14 +23,10 @@ This document records the security boundaries, deployment recommendations, and r
 
 - The JSON API only accepts top-level objects, with a maximum request body of 5 MiB.
 - Task title, account, notes, date and Boolean fields are all verified by the backend, not just the frontend.
-- Avatar upload is limited to PNG/JPEG/WebP and checks the extension, declared Content-Type, and file signature; the frontend compresses avatars to WebP at up to 256×256, and each avatar is limited to 64 KiB.
-- Static file service only allows `index.html`, `app.js`, `i18n.js`, `style.css`, `vendor/`, and `assets/`; avatar file names use allow-list validation to reject directory traversal.
 
 ## Administrator function
 
-- Administrator interface requires `role=admin`.
-- Deleting a user will cascade clean up the user's tasks, arrangements, habits, conversations, feedback and related logs.
-- Download statistics, AI token quota and installation package download quota are only available in the administrator background.
+Local administrators manage business data. Access and operation logs are in Accounts.
 
 ## ManageBac backend synchronization
 

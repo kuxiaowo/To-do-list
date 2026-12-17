@@ -24,7 +24,6 @@ from oidc_client import (
     _validate_id_token,
     validate_logout_token,
 )
-from scripts.apply_accounts_mapping import apply_mapping
 from scripts.grant_admin import grant_admin
 
 
@@ -44,14 +43,12 @@ class OIDCAuthTests(unittest.TestCase):
         self.originals = {
             'data_dir': server.DATA_DIR,
             'db_path': server.DB_PATH,
-            'legacy': server.LEGACY_AUTH_ENABLED,
             'secret': server.OIDC_CLIENT_SECRET,
             'secure': server.SESSION_COOKIE_SECURE,
         }
         self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         server.DATA_DIR = Path(self.temp_dir.name)
         server.DB_PATH = server.DATA_DIR / 'todo-list.db'
-        server.LEGACY_AUTH_ENABLED = False
         server.OIDC_CLIENT_SECRET = 'test-client-secret'
         server.SESSION_COOKIE_SECURE = False
         server.init_db()
@@ -65,7 +62,6 @@ class OIDCAuthTests(unittest.TestCase):
         self.thread.join(timeout=5)
         server.DATA_DIR = self.originals['data_dir']
         server.DB_PATH = self.originals['db_path']
-        server.LEGACY_AUTH_ENABLED = self.originals['legacy']
         server.OIDC_CLIENT_SECRET = self.originals['secret']
         server.SESSION_COOKIE_SECURE = self.originals['secure']
         self.temp_dir.cleanup()
@@ -143,11 +139,11 @@ class OIDCAuthTests(unittest.TestCase):
         )
         self.assertEqual(status, HTTPStatus.OK)
         payload = json.loads(body)
-        self.assertEqual(payload['user']['nickname'], 'Alice')
+        self.assertEqual(payload['user']['nickname'], 'Alice Example')
         self.assertTrue(payload['csrfToken'])
         with server.get_db() as connection:
             user = connection.execute('SELECT * FROM users').fetchone()
-            self.assertEqual(user['auth_sub'], identity.sub)
+            self.assertEqual(user['sub'], identity.sub)
             self.assertEqual(user['role'], 'student')
             stored = connection.execute('SELECT token FROM sessions').fetchone()[0]
             self.assertNotIn(session_cookie.split('=', 1)[1], stored)
@@ -158,7 +154,7 @@ class OIDCAuthTests(unittest.TestCase):
             body=json.dumps({'color': '#123abc'}),
             headers={'Cookie': session_cookie, 'Content-Type': 'application/json'},
         )
-        self.assertEqual(status, HTTPStatus.FORBIDDEN)
+        self.assertEqual(status, HTTPStatus.NOT_FOUND)
         status, _, _ = self.request(
             'PUT',
             '/api/auth/avatar-color',
@@ -169,7 +165,7 @@ class OIDCAuthTests(unittest.TestCase):
                 'X-CSRF-Token': payload['csrfToken'],
             },
         )
-        self.assertEqual(status, HTTPStatus.GONE)
+        self.assertEqual(status, HTTPStatus.NOT_FOUND)
 
     def test_page_login_callback_returns_requested_page(self):
         status, headers, _ = self.request(
@@ -247,8 +243,8 @@ class OIDCAuthTests(unittest.TestCase):
         with server.get_db() as connection:
             cursor = connection.execute(
                 '''
-                INSERT INTO users (name, nickname, password_hash, role, auth_sub, created_at)
-                VALUES ('Alice', 'alice', '', 'student', 'central-sub', ?)
+                INSERT INTO users (username, nickname, role, sub, created_at)
+                VALUES ('Alice', 'alice', 'student', 'central-sub', ?)
                 ''',
                 (server.now_iso(),),
             )
@@ -256,7 +252,7 @@ class OIDCAuthTests(unittest.TestCase):
             connection.execute(
                 '''
                 INSERT INTO sessions
-                (token, user_id, auth_sub, sid, csrf_token, expires_at, created_at)
+                (token, user_id, sub, sid, csrf_token, expires_at, created_at)
                 VALUES ('digest', ?, 'central-sub', 'central-sid', 'csrf', ?, ?)
                 ''',
                 (user_id, 9999999999, server.now_iso()),
@@ -296,67 +292,10 @@ class OIDCAuthTests(unittest.TestCase):
                 body=b'{}',
                 headers={'Content-Type': 'application/json', 'Content-Length': '2'},
             )
-            self.assertEqual(status, HTTPStatus.GONE)
-            self.assertEqual(json.loads(body)['loginUrl'], '/auth/login')
+            self.assertEqual(status, HTTPStatus.NOT_FOUND)
 
 
 class AccountsMappingTests(unittest.TestCase):
-    def test_mapping_preserves_local_id_and_business_rows(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
-            database = Path(directory) / 'todo.sqlite3'
-            mapping_path = Path(directory) / 'mapping.json'
-            connection = sqlite3.connect(database)
-            connection.executescript(
-                '''
-                CREATE TABLE users (
-                    id INTEGER PRIMARY KEY, name TEXT NOT NULL, nickname TEXT NOT NULL UNIQUE,
-                    password_hash TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL
-                );
-                CREATE TABLE sessions (
-                    token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE tasks (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT);
-                INSERT INTO users VALUES (7, 'Alice', 'alice', 'legacy-hash', 'admin', 'now');
-                INSERT INTO sessions VALUES ('legacy-session', 7, 9999999999, 'now');
-                INSERT INTO tasks VALUES ('task-1', 7, 'Keep me');
-                '''
-            )
-            connection.commit()
-            connection.close()
-            mapping_path.write_text(
-                json.dumps(
-                    {
-                        'version': 1,
-                        'mappings': [
-                            {
-                                'source_app': 'todo',
-                                'source_user_id': '7',
-                                'central_sub': '33333333-3333-4333-8333-333333333333',
-                            }
-                        ],
-                    }
-                ),
-                encoding='utf-8',
-            )
-            first = apply_mapping(database, mapping_path)
-            second = apply_mapping(database, mapping_path)
-            self.assertEqual(first['mapped'], 1)
-            self.assertEqual(second['mapped'], 1)
-            connection = sqlite3.connect(database)
-            user = connection.execute(
-                'SELECT id, role, password_hash, auth_sub FROM users'
-            ).fetchone()
-            self.assertEqual(user, (7, 'admin', '', '33333333-3333-4333-8333-333333333333'))
-            self.assertEqual(connection.execute('SELECT user_id FROM tasks').fetchone()[0], 7)
-            self.assertEqual(connection.execute('SELECT COUNT(*) FROM sessions').fetchone()[0], 0)
-            self.assertEqual(
-                connection.execute(
-                    'SELECT password_hash FROM archived_password_credentials WHERE user_id = 7'
-                ).fetchone()[0],
-                'legacy-hash',
-            )
-            connection.close()
 
     def test_grant_admin_uses_central_sub_and_requires_existing_member(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
@@ -366,7 +305,7 @@ class AccountsMappingTests(unittest.TestCase):
                     '''
                     CREATE TABLE users (
                         id INTEGER PRIMARY KEY, nickname TEXT NOT NULL, role TEXT NOT NULL,
-                        auth_sub TEXT UNIQUE
+                        sub TEXT UNIQUE
                     )
                     '''
                 )

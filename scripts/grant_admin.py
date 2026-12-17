@@ -6,15 +6,15 @@ import sqlite3
 from pathlib import Path
 
 
-def grant_admin(database: Path, auth_sub: str) -> str:
-    normalized_sub = auth_sub.strip()
+def grant_admin(database: Path, sub: str) -> str:
+    normalized_sub = sub.strip()
     if not normalized_sub:
         raise ValueError('auth sub must not be empty')
 
     with sqlite3.connect(database) as connection:
         connection.execute('BEGIN IMMEDIATE')
         row = connection.execute(
-            'SELECT id, nickname, role FROM users WHERE auth_sub = ?', (normalized_sub,)
+            'SELECT id, nickname, role FROM users WHERE sub = ?', (normalized_sub,)
         ).fetchone()
         if row is None:
             raise ValueError(
@@ -28,9 +28,9 @@ def grant_admin(database: Path, auth_sub: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description='Grant TodoList admin role by central auth sub')
     parser.add_argument('--database', type=Path, default=Path('data/todo-list.db'))
-    parser.add_argument('--auth-sub', required=True)
+    parser.add_argument('--sub', '--auth-sub', required=True)
     args = parser.parse_args()
-    nickname = grant_admin(args.database, args.auth_sub)
+    nickname = grant_admin(args.database, args.sub)
     print(f'admin granted: {nickname}')
 
 

@@ -7,7 +7,6 @@ const SCHEDULE_TEMPLATE_API = '/api/schedule-template';
 const SCHEDULE_DAY_SLOTS_API = '/api/schedule-day-slots';
 const HABITS_API = '/api/habits';
 const ADMIN_API = '/api/admin';
-const FEEDBACK_API = '/api/feedback';
 const AI_CHAT_STREAM_API = '/api/ai/chat-stream';
 const MANAGEBAC_API_BASE = '/api/managebac';
 const MANAGEBAC_HELPER_BASE = 'http://127.0.0.1:27654';
@@ -22,27 +21,8 @@ const AUTH_RETURN_STATE_KEY = 'todo-list-auth-return-state-v1';
 const SIDEBAR_AUTO_COLLAPSE_WIDTH = 1100;
 const DATE_RANGE_EXPAND_MARGIN = 21;
 const HABIT_SYNC_FUTURE_DAYS = 90;
-const AVATAR_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
-const AVATAR_UPLOAD_MAX_BYTES = 64 * 1024;
-const AVATAR_OUTPUT_TYPE = 'image/webp';
-const AVATAR_OUTPUT_FILENAME = 'avatar.webp';
-const AVATAR_OUTPUT_SIZES = [256, 224, 192];
-const AVATAR_OUTPUT_QUALITIES = [0.62, 0.46, 0.32];
-const AVATAR_CROP_SIZE = 260;
-const AVATAR_ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const DEFAULT_AVATAR_COLOR = '#6366f1';
 const WEEKDAY_TEXT_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const AVATAR_QUICK_COLORS = [
-  '#6366f1',
-  '#0ea5e9',
-  '#14b8a6',
-  '#22c55e',
-  '#f59e0b',
-  '#ef4444',
-  '#ec4899',
-  '#8b5cf6',
-  '#64748b'
-];
 // JavaScript Date months are zero-based, so 4 means May.
 const TIMELINE_START_MONTH = 4;
 const TIMELINE_START_DAY = 1;
@@ -284,39 +264,11 @@ createApp({
       slotEditorWeekday: '1',
       slotEditorSlots: [],
       slotEditorWeekSlots: JSON.parse(JSON.stringify(DEFAULT_WEEK_SLOTS)),
-      nicknameDialogVisible: false,
-      nicknameForm: { nickname: '' },
-      avatarDialogVisible: false,
-      avatarLoading: false,
-      avatarSourceUrl: '',
-      avatarSourceName: '',
-      avatarSourceType: '',
-      avatarImage: null,
-      avatarCrop: {
-        x: 0,
-        y: 0,
-        scale: 1,
-        minScale: 1,
-        maxScale: 4,
-        dragging: false,
-        pointerId: null,
-        startX: 0,
-        startY: 0,
-        originX: 0,
-        originY: 0
-      },
-      avatarPreviewUrl: '',
-      avatarColorDraft: DEFAULT_AVATAR_COLOR,
       subjectTemplate: JSON.parse(JSON.stringify(DEFAULT_SUBJECT_TEMPLATE)),
       subjectTemplateDialogVisible: false,
       subjectTemplateDraft: [],
       newSubjectName: '',
       lastSubjectBeforeTemplateEdit: '',
-      feedbackDialogVisible: false,
-      feedbackForm: { content: '' },
-      feedbackItems: [],
-      feedbackLimitPerUser: 10,
-      feedbackLoading: false,
       manageBacDialogVisible: false,
       manageBacLoading: false,
       manageBacImporting: false,
@@ -338,18 +290,6 @@ createApp({
       adminSelectedUserId: '',
       adminEditingUserId: '',
       adminEditingName: '',
-      adminLogs: [],
-      adminLogsTotal: 0,
-      adminLogsPage: 1,
-      adminLogsPageSize: 50,
-      adminFeedback: [],
-      adminFeedbackTotal: 0,
-      adminFeedbackPage: 1,
-      adminFeedbackPageSize: 50,
-      adminFeedbackLimitDraft: 10,
-      adminFeedbackReplyVisible: false,
-      adminFeedbackActive: null,
-      adminFeedbackReply: '',
       adminTrafficViewOptions: [
         { value: '30d', label: '30天' },
         { value: '7d', label: '7天' },
@@ -419,7 +359,7 @@ createApp({
           key: 'account',
           target: 'account',
           title: '先登录自己的账号',
-          text: '登录后才能保存你的待办、每日安排和反馈记录。',
+          text: '登录后才能保存你的待办和每日安排。',
           page: null
         },
         {
@@ -473,13 +413,6 @@ createApp({
           text: '底部是已设置截止时间的任务。拖到上方任意日期后，再确认开始时间和持续时间。',
           page: 'daily'
         },
-        {
-          key: 'feedback',
-          target: 'feedback',
-          title: '遇到问题可以反馈',
-          text: '这里可以提交使用问题或改进建议，并查看管理员回复。',
-          page: null
-        }
       ]
     };
   },
@@ -821,9 +754,6 @@ createApp({
     subjectTemplateEditValue() {
       return SUBJECT_TEMPLATE_EDIT_VALUE;
     },
-    pendingFeedbackCount() {
-      return this.feedbackItems.filter(item => item.status !== 'replied').length;
-    },
     manageBacSelectedCount() {
       return this.manageBacSelectedIds.length;
     },
@@ -934,45 +864,12 @@ createApp({
       const url = this.currentUser && this.currentUser.avatarUrl ? this.currentUser.avatarUrl : '';
       return url && !this.avatarLoadFailures[url] ? url : '';
     },
-    avatarQuickColors() {
-      return AVATAR_QUICK_COLORS;
-    },
     avatarColor() {
       const color = this.currentUser && this.currentUser.avatarColor ? String(this.currentUser.avatarColor).toLowerCase() : '';
       return this.isValidHexColor(color) ? color : DEFAULT_AVATAR_COLOR;
     },
     avatarFallbackStyle() {
       return { background: this.avatarColor };
-    },
-    avatarDraftColor() {
-      return this.isValidHexColor(this.avatarColorDraft) ? this.avatarColorDraft.toLowerCase() : this.avatarColor;
-    },
-    avatarDraftFallbackStyle() {
-      return { background: this.avatarDraftColor };
-    },
-    avatarHasPendingColor() {
-      return this.avatarDraftColor !== this.avatarColor;
-    },
-    avatarCanSave() {
-      return !!this.avatarImage || this.avatarHasPendingColor;
-    },
-    avatarDraftRgb() {
-      const color = this.avatarDraftColor.slice(1);
-      return {
-        r: parseInt(color.slice(0, 2), 16),
-        g: parseInt(color.slice(2, 4), 16),
-        b: parseInt(color.slice(4, 6), 16)
-      };
-    },
-    avatarCropImageStyle() {
-      if (!this.avatarImage) return {};
-      const width = this.avatarImage.width * this.avatarCrop.scale;
-      const height = this.avatarImage.height * this.avatarCrop.scale;
-      return {
-        width: `${width}px`,
-        height: `${height}px`,
-        transform: `translate(${this.avatarCrop.x}px, ${this.avatarCrop.y}px)`
-      };
     },
     ddlTasks() {
       return this.sortedTasks.filter(task => task.dueAt && this.taskPool(task) === 'todo' && !task.completed);
@@ -1456,7 +1353,7 @@ createApp({
     },
     async openManageBacSyncDialog() {
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再同步 ManageBac。');
+        ElementPlus.ElMessage.warning('请先登录，再同步 ManageBac。');
         return;
       }
       this.manageBacDialogVisible = true;
@@ -1624,7 +1521,7 @@ createApp({
     },
     async downloadManageBacInstaller() {
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再下载安装包。');
+        ElementPlus.ElMessage.warning('请先登录，再下载安装包。');
         return;
       }
       try {
@@ -1779,7 +1676,7 @@ createApp({
     },
     async importManageBacTasks() {
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再导入任务。');
+        ElementPlus.ElMessage.warning('请先登录，再导入任务。');
         return;
       }
       const selected = this.manageBacTasks.filter(task => this.manageBacSelectedIds.includes(this.manageBacTaskKey(task)));
@@ -1832,7 +1729,7 @@ createApp({
       if (this.adminMode) return;
       if (this.activePage !== 'ddl' || !this.appSettings.aiEnabled) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再使用 AI 助手。');
+        ElementPlus.ElMessage.warning('请先登录，再使用 AI 助手。');
         return;
       }
       this.aiChatOpen = !this.aiChatOpen;
@@ -1948,7 +1845,7 @@ createApp({
         return;
       }
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再使用 AI 助手。');
+        ElementPlus.ElMessage.warning('请先登录，再使用 AI 助手。');
         return;
       }
       const message = this.aiChatInput.trim();
@@ -2364,9 +2261,7 @@ createApp({
       if (!this.adminSelectedUserId && this.adminUsers.length) {
         this.adminSelectedUserId = String(this.adminUsers[0].id);
       }
-      if (this.adminSection === 'logs') await this.loadAdminLogs(1);
       if (this.adminSection === 'timeline') await this.loadAdminTimeline();
-      if (this.adminSection === 'feedback') await this.loadAdminFeedback(1);
       if (this.adminSection === 'aiUsage') await this.loadAdminAiUsage();
       if (this.adminSection === 'installerDownloads') await this.loadAdminInstallerDownloads();
     },
@@ -2382,9 +2277,7 @@ createApp({
     async switchAdminSection(section) {
       this.adminSection = section;
       if (section === 'users') await this.loadAdminUsers();
-      if (section === 'logs') await this.loadAdminLogs(1);
       if (section === 'timeline') await this.loadAdminTimeline();
-      if (section === 'feedback') await this.loadAdminFeedback(1);
       if (section === 'aiUsage') await this.loadAdminAiUsage();
       if (section === 'installerDownloads') await this.loadAdminInstallerDownloads();
     },
@@ -2398,47 +2291,6 @@ createApp({
         this.adminUsersPage = Math.min(this.adminUsersPage, maxPage);
       } catch (error) {
         ElementPlus.ElMessage.error(`后台用户列表读取失败：${error.message}`);
-      } finally {
-        this.adminLoading = false;
-      }
-    },
-    startAdminUserNameEdit(user) {
-      if (!this.isAdmin || !user) return;
-      this.adminEditingUserId = String(user.id);
-      this.adminEditingName = user.name || '';
-    },
-    cancelAdminUserNameEdit() {
-      this.adminEditingUserId = '';
-      this.adminEditingName = '';
-    },
-    async saveAdminUserName(user) {
-      if (!this.isAdmin || !user) return;
-      const name = this.adminEditingName.trim();
-      if (!name) {
-        ElementPlus.ElMessage.warning('姓名不能为空。');
-        return;
-      }
-      if (name === user.name) {
-        this.cancelAdminUserNameEdit();
-        return;
-      }
-      this.adminLoading = true;
-      try {
-        const payload = await this.apiJson(`${ADMIN_API}/users/${encodeURIComponent(user.id)}`, {
-          method: 'PUT',
-          body: JSON.stringify({ name })
-        });
-        const updatedUser = payload.user || { ...user, name };
-        this.adminUsers = this.adminUsers.map(item => (
-          String(item.id) === String(user.id) ? { ...item, name: updatedUser.name || name } : item
-        ));
-        if (this.currentUser && Number(this.currentUser.id) === Number(user.id)) {
-          this.currentUser = { ...this.currentUser, name: updatedUser.name || name };
-        }
-        this.cancelAdminUserNameEdit();
-        ElementPlus.ElMessage.success('姓名已更新。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`姓名更新失败：${error.message}`);
       } finally {
         this.adminLoading = false;
       }
@@ -2463,8 +2315,6 @@ createApp({
           await this.apiJson(`${ADMIN_API}/users/${encodeURIComponent(user.id)}`, { method: 'DELETE' });
           if (String(this.adminSelectedUserId) === String(user.id)) {
             this.adminSelectedUserId = '';
-            this.adminLogs = [];
-            this.adminLogsTotal = 0;
             this.adminTimelineLoadedUserId = '';
           }
           await this.loadAdminUsers();
@@ -2480,48 +2330,7 @@ createApp({
       }).catch(() => {});
     },
     async handleAdminUserChange() {
-      if (this.adminSection === 'logs') await this.loadAdminLogs(1);
       if (this.adminSection === 'timeline') await this.loadAdminTimeline();
-    },
-    async loadAdminLogs(page = this.adminLogsPage) {
-      if (!this.isAdmin || !this.adminSelectedUserId) {
-        this.adminLogs = [];
-        this.adminLogsTotal = 0;
-        return;
-      }
-      this.adminLoading = true;
-      try {
-        const url = `${ADMIN_API}/users/${this.adminSelectedUserId}/logs?page=${page}&pageSize=${this.adminLogsPageSize}`;
-        const payload = await this.apiJson(url, { cache: 'no-store' });
-        this.adminLogs = Array.isArray(payload.logs) ? payload.logs : [];
-        this.adminLogsTotal = Number(payload.total || 0);
-        this.adminLogsPage = Number(payload.page || page);
-      } catch (error) {
-        ElementPlus.ElMessage.error(`日志读取失败：${error.message}`);
-      } finally {
-        this.adminLoading = false;
-      }
-    },
-    async loadAdminFeedback(page = this.adminFeedbackPage) {
-      if (!this.isAdmin) {
-        this.adminFeedback = [];
-        this.adminFeedbackTotal = 0;
-        return;
-      }
-      this.adminLoading = true;
-      try {
-        const url = `${ADMIN_API}/feedback?page=${page}&pageSize=${this.adminFeedbackPageSize}`;
-        const payload = await this.apiJson(url, { cache: 'no-store' });
-        this.adminFeedback = Array.isArray(payload.feedback) ? payload.feedback : [];
-        this.adminFeedbackTotal = Number(payload.total || 0);
-        this.adminFeedbackPage = Number(payload.page || page);
-        this.feedbackLimitPerUser = Number(payload.feedbackLimitPerUser || this.feedbackLimitPerUser);
-        this.adminFeedbackLimitDraft = this.feedbackLimitPerUser;
-      } catch (error) {
-        ElementPlus.ElMessage.error(`反馈读取失败：${error.message}`);
-      } finally {
-        this.adminLoading = false;
-      }
     },
     normalizeAiLimitDraft(limit) {
       const windowHours = Number(limit && limit.windowHours);
@@ -2860,84 +2669,6 @@ createApp({
         }
       }).catch(() => {});
     },
-    async saveAdminFeedbackLimit() {
-      if (!this.isAdmin) return;
-      const feedbackLimitPerUser = Number(this.adminFeedbackLimitDraft);
-      if (!Number.isInteger(feedbackLimitPerUser) || feedbackLimitPerUser < 1 || feedbackLimitPerUser > 1000) {
-        ElementPlus.ElMessage.warning('未回复反馈上限必须是 1 到 1000 之间的整数。');
-        return;
-      }
-      this.adminLoading = true;
-      try {
-        const payload = await this.apiJson(`${ADMIN_API}/feedback-settings`, {
-          method: 'PUT',
-          body: JSON.stringify({ feedbackLimitPerUser })
-        });
-        this.feedbackLimitPerUser = Number(payload.feedbackLimitPerUser || feedbackLimitPerUser);
-        this.adminFeedbackLimitDraft = this.feedbackLimitPerUser;
-        ElementPlus.ElMessage.success('未回复反馈上限已更新。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`未回复反馈上限保存失败：${error.message}`);
-      } finally {
-        this.adminLoading = false;
-      }
-    },
-    openAdminFeedbackReply(row) {
-      if (!this.isAdmin || !row) return;
-      this.adminFeedbackActive = row;
-      this.adminFeedbackReply = row.adminReply || '';
-      this.adminFeedbackReplyVisible = true;
-    },
-    async saveAdminFeedbackReply() {
-      if (!this.isAdmin || !this.adminFeedbackActive) return;
-      const reply = this.adminFeedbackReply.trim();
-      if (!reply) {
-        ElementPlus.ElMessage.warning('回复内容不能为空。');
-        return;
-      }
-      this.adminLoading = true;
-      try {
-        await this.apiJson(`${ADMIN_API}/feedback/${encodeURIComponent(this.adminFeedbackActive.id)}/reply`, {
-          method: 'PUT',
-          body: JSON.stringify({ reply })
-        });
-        this.adminFeedbackReplyVisible = false;
-        this.adminFeedbackActive = null;
-        this.adminFeedbackReply = '';
-        await this.loadAdminFeedback(this.adminFeedbackPage);
-        ElementPlus.ElMessage.success('反馈回复已保存。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`回复保存失败：${error.message}`);
-      } finally {
-        this.adminLoading = false;
-      }
-    },
-    deleteAdminFeedback(row) {
-      if (!this.isAdmin || !row) return;
-      ElementPlus.ElMessageBox.confirm(
-        `确定删除这条反馈？用户「${row.user ? `${row.user.name}（${row.user.nickname}）` : row.userId}」提交的内容会被删除。`,
-        '删除反馈',
-        {
-          confirmButtonText: '删除',
-          cancelButtonText: '取消',
-          type: 'warning'
-        }
-      ).then(async () => {
-        this.adminLoading = true;
-        try {
-          await this.apiJson(`${ADMIN_API}/feedback/${encodeURIComponent(row.id)}`, { method: 'DELETE' });
-          const nextPage = this.adminFeedback.length <= 1 && this.adminFeedbackPage > 1
-            ? this.adminFeedbackPage - 1
-            : this.adminFeedbackPage;
-          await this.loadAdminFeedback(nextPage);
-          ElementPlus.ElMessage.success('反馈已删除。');
-        } catch (error) {
-          ElementPlus.ElMessage.error(`删除反馈失败：${error.message}`);
-        } finally {
-          this.adminLoading = false;
-        }
-      }).catch(() => {});
-    },
     async loadAdminTimeline() {
       if (!this.isAdmin || !this.adminSelectedUserId) {
         this.tasks = [];
@@ -2970,83 +2701,6 @@ createApp({
         this.adminLoading = false;
       }
     },
-    adminActionLabel(action) {
-      const labels = {
-        'auth.register': '注册',
-        'auth.login': '登录',
-        'task.create': '新增任务',
-        'task.update': '更新任务',
-        'task.complete': '完成任务',
-        'task.reopen': '取消完成任务',
-        'task.delete': '删除任务',
-        'schedule_item.create': '新增每日安排',
-        'schedule_item.update': '更新每日安排',
-        'schedule_item.complete': '完成每日安排',
-        'schedule_item.reopen': '取消完成每日安排',
-        'schedule_item.delete': '删除每日安排',
-        'schedule_config.template_update': '更新一周模板',
-        'schedule_config.day_update': '更新单日时间段',
-        'schedule_config.day_reset': '重置单日时间段',
-        'schedule_config.reset': '重置全部时间段',
-        'admin.user.delete': '删除用户',
-        'admin.user.update': '更新用户',
-        'user.nickname.update': '修改昵称',
-        'user.password.update': '修改密码',
-        'feedback.create': '提交反馈',
-        'admin.feedback.reply': '回复反馈',
-        'admin.feedback.delete': '删除反馈',
-        'admin.feedback.limit_update': '修改未回复反馈上限',
-        'feedback.delete': '删除反馈',
-        'subject_template.update': '更新科目模板',
-        'admin.registration_ip_limit.update': '修改注册 IP 限制',
-        'admin.ai_token.global_limit_update': '修改 AI 全局 Token 限制',
-        'admin.ai_token.user_limit_update': '修改用户 AI Token 限制',
-        'admin.ai_token.user_limit_clear': '清除用户 AI Token 覆盖',
-        'admin.ai_token.user_limits_clear_all': '清除全部 AI Token 覆盖',
-        'admin.installer_download.global_limit_update': '修改安装包下载全局限制',
-        'admin.installer_download.user_limit_update': '修改用户安装包下载限制',
-        'admin.installer_download.user_limit_clear': '清除用户安装包下载覆盖',
-        'admin.installer_download.user_limits_clear_all': '清除全部安装包下载覆盖'
-      };
-      return labels[action] || action;
-    },
-    visitPageLabel(page) {
-      const labels = {
-        home: '主页',
-        admin: '管理员后台'
-      };
-      return labels[page] || page || '未知';
-    },
-    visitUserLabel(visit) {
-      if (!visit || !visit.user) return '—';
-      return `${visit.user.name}（${visit.user.nickname}）`;
-    },
-    formatTrafficDate(dateKey) {
-      if (!dateKey) return '';
-      if (String(dateKey).includes('T')) {
-        const date = new Date(dateKey);
-        if (!Number.isNaN(date.getTime())) return `${this.pad(date.getHours())}:00`;
-      }
-      const [, month, day] = String(dateKey).split('-');
-      return month && day ? `${Number(month)}/${Number(day)}` : String(dateKey);
-    },
-    formatTrafficTooltipTime(dateKey) {
-      if (!dateKey) return '未知时间';
-      if (String(dateKey).includes('T')) {
-        const date = new Date(dateKey);
-        if (!Number.isNaN(date.getTime())) {
-          return `${date.getFullYear()}-${this.pad(date.getMonth() + 1)}-${this.pad(date.getDate())} ${this.pad(date.getHours())}:00`;
-        }
-      }
-      return String(dateKey);
-    },
-    adminLogDetail(log) {
-      const detail = log && log.detail ? log.detail : {};
-      return Object.entries(detail)
-        .filter(([, value]) => value !== null && value !== undefined && value !== '')
-        .map(([key, value]) => `${key}: ${value}`)
-        .join('；');
-    },
     async loadCurrentUser() {
       try {
         const payload = await this.apiJson(`${AUTH_API}/me`, { cache: 'no-store' });
@@ -3066,49 +2720,7 @@ createApp({
       }));
       window.location.assign(`/auth/login?next=${encodeURIComponent(currentReturnPath())}`);
     },
-    async register() {
-      window.sessionStorage.removeItem('todo-sso-probe');
-      window.localStorage.removeItem('todo-sso-suppressed-until');
-      window.sessionStorage.setItem(AUTH_RETURN_STATE_KEY, JSON.stringify({
-        activePage: this.activePage,
-        currentViewDateKey: this.currentViewDateKey
-      }));
-      const next = encodeURIComponent(currentReturnPath());
-      window.location.assign(`/auth/login?screen_hint=signup&next=${next}`);
-    },
-    openNicknameDialog() {
-      if (!this.currentUser) return;
-      this.accountMenuOpen = false;
-      this.nicknameForm.nickname = this.currentUser.nickname || '';
-      this.nicknameDialogVisible = true;
-    },
-    async saveNickname() {
-      if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录后再修改昵称。');
-        return;
-      }
-      const nickname = this.nicknameForm.nickname.trim();
-      if (!nickname) {
-        ElementPlus.ElMessage.warning('昵称不能为空。');
-        return;
-      }
-      if (nickname === this.currentUser.nickname) {
-        this.nicknameDialogVisible = false;
-        return;
-      }
-      try {
-        const payload = await this.apiJson(`${AUTH_API}/nickname`, {
-          method: 'PUT',
-          body: JSON.stringify({ nickname })
-        });
-        this.currentUser = payload.user;
-        this.nicknameDialogVisible = false;
-        ElementPlus.ElMessage.success('昵称已更新。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`昵称更新失败：${error.message}`);
-      }
-    },
-    openAvatarDialog() {
+    openAccount() {
       if (!this.currentUser) return;
       this.accountMenuOpen = false;
       window.open(this.currentUser.accountUrl, '_blank', 'noopener,noreferrer');
@@ -3116,190 +2728,6 @@ createApp({
     markAvatarFailed(url) {
       if (!url) return;
       this.avatarLoadFailures[url] = true;
-    },
-    resetAvatarDraft() {
-      if (this.avatarSourceUrl) URL.revokeObjectURL(this.avatarSourceUrl);
-      this.avatarSourceUrl = '';
-      this.avatarSourceName = '';
-      this.avatarSourceType = '';
-      this.avatarImage = null;
-      this.avatarPreviewUrl = '';
-      this.avatarCrop = {
-        x: 0,
-        y: 0,
-        scale: 1,
-        minScale: 1,
-        maxScale: 4,
-        dragging: false,
-        pointerId: null,
-        startX: 0,
-        startY: 0,
-        originX: 0,
-        originY: 0
-      };
-      this.avatarColorDraft = this.avatarColor;
-      if (this.$refs.avatarFileInput) this.$refs.avatarFileInput.value = '';
-    },
-    chooseAvatarFile() {
-      if (this.$refs.avatarFileInput) this.$refs.avatarFileInput.click();
-    },
-    handleAvatarFileChange(event) {
-      const file = event.target.files && event.target.files[0];
-      if (!file) return;
-      if (!AVATAR_ALLOWED_TYPES.includes(file.type)) {
-        ElementPlus.ElMessage.warning('请选择 PNG、JPEG 或 WebP 图片。');
-        event.target.value = '';
-        return;
-      }
-      if (file.size > AVATAR_SOURCE_MAX_BYTES) {
-        ElementPlus.ElMessage.warning('原图不能超过 8MB。');
-        event.target.value = '';
-        return;
-      }
-      const colorDraft = this.avatarDraftColor;
-      this.resetAvatarDraft();
-      this.avatarColorDraft = colorDraft;
-      this.avatarSourceName = file.name || 'avatar.png';
-      this.avatarSourceType = file.type;
-      const objectUrl = URL.createObjectURL(file);
-      const image = new Image();
-      image.onload = () => {
-        this.avatarSourceUrl = objectUrl;
-        this.avatarImage = {
-          element: image,
-          width: image.naturalWidth || image.width,
-          height: image.naturalHeight || image.height
-        };
-        this.initializeAvatarCrop();
-        this.updateAvatarPreview();
-      };
-      image.onerror = () => {
-        URL.revokeObjectURL(objectUrl);
-        ElementPlus.ElMessage.error('图片读取失败，请换一张图片。');
-      };
-      image.src = objectUrl;
-    },
-    initializeAvatarCrop() {
-      if (!this.avatarImage) return;
-      const minScale = Math.max(
-        AVATAR_CROP_SIZE / this.avatarImage.width,
-        AVATAR_CROP_SIZE / this.avatarImage.height
-      );
-      const scale = minScale;
-      this.avatarCrop.minScale = minScale;
-      this.avatarCrop.maxScale = minScale * 4;
-      this.avatarCrop.scale = scale;
-      this.avatarCrop.x = (AVATAR_CROP_SIZE - this.avatarImage.width * scale) / 2;
-      this.avatarCrop.y = (AVATAR_CROP_SIZE - this.avatarImage.height * scale) / 2;
-      this.constrainAvatarCrop();
-    },
-    constrainAvatarCrop() {
-      if (!this.avatarImage) return;
-      const width = this.avatarImage.width * this.avatarCrop.scale;
-      const height = this.avatarImage.height * this.avatarCrop.scale;
-      const minX = Math.min(0, AVATAR_CROP_SIZE - width);
-      const minY = Math.min(0, AVATAR_CROP_SIZE - height);
-      this.avatarCrop.x = Math.min(0, Math.max(minX, this.avatarCrop.x));
-      this.avatarCrop.y = Math.min(0, Math.max(minY, this.avatarCrop.y));
-    },
-    setAvatarScale(value, centerX = AVATAR_CROP_SIZE / 2, centerY = AVATAR_CROP_SIZE / 2) {
-      if (!this.avatarImage) return;
-      const oldScale = this.avatarCrop.scale;
-      const nextScale = Math.min(this.avatarCrop.maxScale, Math.max(this.avatarCrop.minScale, Number(value)));
-      if (!Number.isFinite(nextScale) || nextScale <= 0) return;
-      const imageCenterX = (centerX - this.avatarCrop.x) / oldScale;
-      const imageCenterY = (centerY - this.avatarCrop.y) / oldScale;
-      this.avatarCrop.scale = nextScale;
-      this.avatarCrop.x = centerX - imageCenterX * nextScale;
-      this.avatarCrop.y = centerY - imageCenterY * nextScale;
-      this.constrainAvatarCrop();
-      this.updateAvatarPreview();
-    },
-    handleAvatarWheel(event) {
-      if (!this.avatarImage) return;
-      const rect = event.currentTarget.getBoundingClientRect();
-      const centerX = event.clientX - rect.left;
-      const centerY = event.clientY - rect.top;
-      const factor = event.deltaY > 0 ? 0.94 : 1.06;
-      this.setAvatarScale(this.avatarCrop.scale * factor, centerX, centerY);
-    },
-    startAvatarDrag(event) {
-      if (!this.avatarImage || event.button > 0) return;
-      this.avatarCrop.dragging = true;
-      this.avatarCrop.pointerId = event.pointerId;
-      this.avatarCrop.startX = event.clientX;
-      this.avatarCrop.startY = event.clientY;
-      this.avatarCrop.originX = this.avatarCrop.x;
-      this.avatarCrop.originY = this.avatarCrop.y;
-      event.currentTarget.setPointerCapture(event.pointerId);
-    },
-    moveAvatarDrag(event) {
-      if (!this.avatarCrop.dragging || event.pointerId !== this.avatarCrop.pointerId) return;
-      this.avatarCrop.x = this.avatarCrop.originX + event.clientX - this.avatarCrop.startX;
-      this.avatarCrop.y = this.avatarCrop.originY + event.clientY - this.avatarCrop.startY;
-      this.constrainAvatarCrop();
-      this.updateAvatarPreview();
-    },
-    endAvatarDrag(event) {
-      if (event.pointerId !== this.avatarCrop.pointerId) return;
-      this.avatarCrop.dragging = false;
-      this.avatarCrop.pointerId = null;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      }
-    },
-    updateAvatarPreview() {
-      if (!this.avatarImage) {
-        this.avatarPreviewUrl = '';
-        return;
-      }
-      this.avatarPreviewUrl = this.renderAvatarCanvas(160).toDataURL('image/png');
-    },
-    renderAvatarCanvas(size) {
-      const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      const ratio = size / AVATAR_CROP_SIZE;
-      ctx.drawImage(
-        this.avatarImage.element,
-        this.avatarCrop.x * ratio,
-        this.avatarCrop.y * ratio,
-        this.avatarImage.width * this.avatarCrop.scale * ratio,
-        this.avatarImage.height * this.avatarCrop.scale * ratio
-      );
-      return canvas;
-    },
-    encodeAvatarCanvas(canvas, quality) {
-      return new Promise((resolve, reject) => {
-        canvas.toBlob(blob => {
-          if (!blob || blob.type !== AVATAR_OUTPUT_TYPE) {
-            reject(new Error('当前浏览器无法生成 WebP 头像。'));
-            return;
-          }
-          resolve(blob);
-        }, AVATAR_OUTPUT_TYPE, quality);
-      });
-    },
-    async buildCompressedAvatar() {
-      let smallestBlob = null;
-      for (const size of AVATAR_OUTPUT_SIZES) {
-        const canvas = this.renderAvatarCanvas(size);
-        for (const quality of AVATAR_OUTPUT_QUALITIES) {
-          const blob = await this.encodeAvatarCanvas(canvas, quality);
-          if (!smallestBlob || blob.size < smallestBlob.size) smallestBlob = blob;
-          if (blob.size <= AVATAR_UPLOAD_MAX_BYTES) return blob;
-        }
-      }
-      return smallestBlob;
-    },
-    blobToBase64(blob) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || '').split(',', 2)[1] || '');
-        reader.onerror = () => reject(new Error('压缩后的头像读取失败。'));
-        reader.readAsDataURL(blob);
-      });
     },
     isValidHexColor(color) {
       return /^#[0-9a-f]{6}$/i.test(String(color || '').trim());
@@ -3312,161 +2740,6 @@ createApp({
     adminUserAvatarStyle(user) {
       const color = user && user.avatarColor ? String(user.avatarColor).toLowerCase() : '';
       return { background: this.isValidHexColor(color) ? color : DEFAULT_AVATAR_COLOR };
-    },
-    setAvatarColorDraft(color) {
-      const nextColor = String(color || '').trim().toLowerCase();
-      if (!this.isValidHexColor(nextColor)) return;
-      this.avatarColorDraft = nextColor;
-    },
-    setAvatarRgbPart(part, value) {
-      const channel = Math.min(255, Math.max(0, Number.parseInt(value, 10) || 0));
-      const rgb = this.avatarDraftRgb;
-      rgb[part] = channel;
-      const hex = ['r', 'g', 'b']
-        .map(key => rgb[key].toString(16).padStart(2, '0'))
-        .join('');
-      this.avatarColorDraft = `#${hex}`;
-    },
-    async saveAvatar() {
-      if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录后再修改头像。');
-        return;
-      }
-      if (!this.avatarCanSave) {
-        ElementPlus.ElMessage.warning('请先选择图片或调整背景颜色。');
-        return;
-      }
-      this.avatarLoading = true;
-      try {
-        if (this.avatarImage) {
-          const compressedAvatar = await this.buildCompressedAvatar();
-          if (!compressedAvatar || compressedAvatar.size > AVATAR_UPLOAD_MAX_BYTES) {
-            throw new Error('压缩后的头像不能超过 64KB。');
-          }
-          const base64 = await this.blobToBase64(compressedAvatar);
-          const payload = await this.apiJson(`${AUTH_API}/avatar`, {
-            method: 'POST',
-            body: JSON.stringify({
-              filename: AVATAR_OUTPUT_FILENAME,
-              contentType: AVATAR_OUTPUT_TYPE,
-              data: base64
-            })
-          });
-          this.currentUser = payload.user;
-        }
-        if (this.avatarHasPendingColor) {
-          const payload = await this.apiJson(`${AUTH_API}/avatar-color`, {
-            method: 'PUT',
-            body: JSON.stringify({ color: this.avatarDraftColor })
-          });
-          this.currentUser = payload.user;
-        }
-        this.avatarDialogVisible = false;
-        this.resetAvatarDraft();
-        ElementPlus.ElMessage.success('头像设置已保存。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`头像保存失败：${error.message}`);
-      } finally {
-        this.avatarLoading = false;
-      }
-    },
-    async deleteAvatar() {
-      if (!this.currentUser || !this.currentUser.avatarUrl) return;
-      this.avatarLoading = true;
-      try {
-        const payload = await this.apiJson(`${AUTH_API}/avatar`, { method: 'DELETE' });
-        this.currentUser = payload.user;
-        this.resetAvatarDraft();
-        ElementPlus.ElMessage.success('头像已移除。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`头像移除失败：${error.message}`);
-      } finally {
-        this.avatarLoading = false;
-      }
-    },
-    async openFeedbackDialog() {
-      if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录后再提交反馈。');
-        return;
-      }
-      this.accountMenuOpen = false;
-      this.feedbackDialogVisible = true;
-      await this.loadFeedback();
-    },
-    async loadFeedback() {
-      if (!this.currentUser) {
-        this.feedbackItems = [];
-        return;
-      }
-      this.feedbackLoading = true;
-      try {
-        const payload = await this.apiJson(FEEDBACK_API, { cache: 'no-store' });
-        this.feedbackItems = Array.isArray(payload.feedback) ? payload.feedback : [];
-        this.feedbackLimitPerUser = Number(payload.feedbackLimitPerUser || this.feedbackLimitPerUser);
-      } catch (error) {
-        ElementPlus.ElMessage.error(`反馈读取失败：${error.message}`);
-      } finally {
-        this.feedbackLoading = false;
-      }
-    },
-    async submitFeedback() {
-      if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录后再提交反馈。');
-        return;
-      }
-      const content = this.feedbackForm.content.trim();
-      if (!content) {
-        ElementPlus.ElMessage.warning('反馈内容不能为空。');
-        return;
-      }
-      if (this.pendingFeedbackCount >= this.feedbackLimitPerUser) {
-        ElementPlus.ElMessage.warning(`每个用户未回复的反馈不能超过 ${this.feedbackLimitPerUser} 条。`);
-        return;
-      }
-      this.feedbackLoading = true;
-      try {
-        const turnstileToken = await getTurnstileToken('feedback');
-        await this.apiJson(FEEDBACK_API, {
-          method: 'POST',
-          body: JSON.stringify({ content, turnstileToken })
-        });
-        this.feedbackForm.content = '';
-        await this.loadFeedback();
-        ElementPlus.ElMessage.success('反馈已提交。');
-      } catch (error) {
-        ElementPlus.ElMessage.error(`反馈提交失败：${error.message}`);
-      } finally {
-        this.feedbackLoading = false;
-      }
-    },
-    deleteFeedback(item) {
-      if (!this.currentUser || !item) return;
-      ElementPlus.ElMessageBox.confirm(
-        '确定删除这条反馈？删除后管理员回复也会一起移除。',
-        '删除反馈',
-        {
-          confirmButtonText: '删除',
-          cancelButtonText: '取消',
-          type: 'warning'
-        }
-      ).then(async () => {
-        this.feedbackLoading = true;
-        try {
-          await this.apiJson(`${FEEDBACK_API}/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-          await this.loadFeedback();
-          ElementPlus.ElMessage.success('反馈已删除。');
-        } catch (error) {
-          ElementPlus.ElMessage.error(`反馈删除失败：${error.message}`);
-        } finally {
-          this.feedbackLoading = false;
-        }
-      }).catch(() => {});
-    },
-    feedbackStatusLabel(status) {
-      return status === 'replied' ? '已回复' : '待回复';
-    },
-    feedbackStatusType(status) {
-      return status === 'replied' ? 'success' : 'warning';
     },
     async logout() {
       if (this.currentUser) {
@@ -3482,14 +2755,6 @@ createApp({
       this.adminSelectedUserId = '';
       this.adminEditingUserId = '';
       this.adminEditingName = '';
-      this.adminLogs = [];
-      this.adminLogsTotal = 0;
-      this.adminFeedback = [];
-      this.adminFeedbackTotal = 0;
-      this.adminFeedbackLimitDraft = 10;
-      this.adminFeedbackReplyVisible = false;
-      this.adminFeedbackActive = null;
-      this.adminFeedbackReply = '';
       this.adminAiUsageView = '7d';
       this.adminAiUsageHoverPoint = null;
       this.adminAiUsageUsersTotal = 0;
@@ -3540,15 +2805,7 @@ createApp({
         trendSeries: [],
         users: []
       };
-      this.nicknameDialogVisible = false;
-      this.nicknameForm.nickname = '';
-      this.avatarDialogVisible = false;
-      this.resetAvatarDraft();
       this.resetSubjectTemplateState();
-      this.feedbackDialogVisible = false;
-      this.feedbackForm.content = '';
-      this.feedbackItems = [];
-      this.feedbackLimitPerUser = 10;
       this.manageBacDialogVisible = false;
       this.manageBacMethod = 'credentials';
       this.manageBacConnected = false;
@@ -4053,7 +3310,7 @@ createApp({
     handleDropOnDay(event, day) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再创建安排。');
+        ElementPlus.ElMessage.warning('请先登录，再创建安排。');
         this.clearScheduleDragState();
         return;
       }
@@ -4069,7 +3326,7 @@ createApp({
     openDirectScheduleCreateDialog(day = null) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再新增安排。');
+        ElementPlus.ElMessage.warning('请先登录，再新增安排。');
         return;
       }
       const dateKey = day && day.key
@@ -4174,7 +3431,7 @@ createApp({
     openScheduleEditDialog(item) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再编辑安排。');
+        ElementPlus.ElMessage.warning('请先登录，再编辑安排。');
         return;
       }
       const task = this.tasks.find(taskItem => taskItem.id === item.taskId) || item.task;
@@ -4302,7 +3559,7 @@ createApp({
     openDaySlotEditor(day) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再修改时间段。');
+        ElementPlus.ElMessage.warning('请先登录，再修改时间段。');
         return;
       }
       this.slotEditorMode = 'day';
@@ -4313,7 +3570,7 @@ createApp({
     openWeekSlotEditor() {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再修改时间段。');
+        ElementPlus.ElMessage.warning('请先登录，再修改时间段。');
         return;
       }
       const dateKey = this.pageViewDateKeys.daily || this.currentViewDateKey || this.formatDateKey(new Date());
@@ -4474,7 +3731,7 @@ createApp({
     resetDaySlots(day) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再重置时间段。');
+        ElementPlus.ElMessage.warning('请先登录，再重置时间段。');
         return;
       }
       ElementPlus.ElMessageBox.confirm(`重置 ${day.label} 的时间段？`, '重置当天', {
@@ -4494,7 +3751,7 @@ createApp({
     resetAllScheduleConfig() {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再重置时间段。');
+        ElementPlus.ElMessage.warning('请先登录，再重置时间段。');
         return;
       }
       ElementPlus.ElMessageBox.confirm('重置全部时间段设置？所有单日自定义和一周模板都会恢复为系统默认。', '重置全部', {
@@ -4690,7 +3947,7 @@ createApp({
     openHabitDialog(habit = null) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再新增习惯。');
+        ElementPlus.ElMessage.warning('请先登录，再新增习惯。');
         return;
       }
       this.habitDialogMode = habit ? 'edit' : 'create';
@@ -4820,7 +4077,7 @@ createApp({
     openCreateDialog() {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再新增。');
+        ElementPlus.ElMessage.warning('请先登录，再新增。');
         return;
       }
       if (this.activePage === 'daily') {
@@ -4837,7 +4094,7 @@ createApp({
     openPoolTaskCreateDialog() {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再新增待安排任务。');
+        ElementPlus.ElMessage.warning('请先登录，再新增待安排任务。');
         return;
       }
       this.dialogMode = 'create';
@@ -4851,7 +4108,7 @@ createApp({
     openEditDialog(task) {
       if (this.adminMode) return;
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再编辑任务。');
+        ElementPlus.ElMessage.warning('请先登录，再编辑任务。');
         return;
       }
       this.dialogMode = 'edit';
@@ -4882,7 +4139,7 @@ createApp({
     },
     async saveTask() {
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再保存任务。');
+        ElementPlus.ElMessage.warning('请先登录，再保存任务。');
         return;
       }
       const title = this.form.title.trim();
@@ -4930,7 +4187,7 @@ createApp({
     },
     async toggleComplete(taskId) {
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再修改任务。');
+        ElementPlus.ElMessage.warning('请先登录，再修改任务。');
         return;
       }
       const task = this.tasks.find(item => item.id === taskId);
@@ -4951,7 +4208,7 @@ createApp({
     },
     deleteTask(taskId) {
       if (!this.currentUser) {
-        ElementPlus.ElMessage.warning('请先登录或注册，再删除任务。');
+        ElementPlus.ElMessage.warning('请先登录，再删除任务。');
         return;
       }
       ElementPlus.ElMessageBox.confirm('删除后将无法恢复，确定继续吗？', '删除任务', {

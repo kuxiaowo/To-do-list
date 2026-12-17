@@ -15,7 +15,6 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from PIL import Image
 
 import server
 
@@ -31,8 +30,8 @@ class ServerRegressionTests(unittest.TestCase):
         token, user = self.register_user('analytics-subject')
         subject = '11111111-2222-3333-4444-555555555555'
         with server.get_db() as conn:
-            conn.execute('UPDATE users SET auth_sub=? WHERE id=?', (subject, user['id']))
-            conn.execute('UPDATE sessions SET auth_sub=? WHERE user_id=?', (subject, user['id']))
+            conn.execute('UPDATE users SET sub=? WHERE id=?', (subject, user['id']))
+            conn.execute('UPDATE sessions SET sub=? WHERE user_id=?', (subject, user['id']))
             conn.commit()
         status, headers, _ = self.raw_request('GET', '/api/auth/me', token=token)
         self.assertEqual(status, 200)
@@ -41,13 +40,9 @@ class ServerRegressionTests(unittest.TestCase):
     def setUp(self):
         self.original_data_dir = server.DATA_DIR
         self.original_db_path = server.DB_PATH
-        self.original_iterations = server.PASSWORD_ITERATIONS
-        self.original_legacy_auth = server.LEGACY_AUTH_ENABLED
         self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         server.DATA_DIR = Path(self.temp_dir.name)
         server.DB_PATH = server.DATA_DIR / 'todo-list.db'
-        server.PASSWORD_ITERATIONS = 1_000
-        server.LEGACY_AUTH_ENABLED = True
         server.init_db()
 
         self.httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.TodoHandler)
@@ -61,8 +56,6 @@ class ServerRegressionTests(unittest.TestCase):
         self.thread.join(timeout=5)
         server.DATA_DIR = self.original_data_dir
         server.DB_PATH = self.original_db_path
-        server.PASSWORD_ITERATIONS = self.original_iterations
-        server.LEGACY_AUTH_ENABLED = self.original_legacy_auth
         self.temp_dir.cleanup()
 
     def request(self, method, path, payload=None, token=None, extra_headers=None):
@@ -72,7 +65,8 @@ class ServerRegressionTests(unittest.TestCase):
             data = json.dumps(payload).encode('utf-8')
             headers['Content-Type'] = 'application/json'
         if token:
-            headers['Authorization'] = f'Bearer {token}'
+            headers['Cookie'] = f'{server.SESSION_COOKIE_NAME}={token}'
+            headers['X-CSRF-Token'] = token
         req = urllib.request.Request(f'{self.base_url}{path}', data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
@@ -87,7 +81,8 @@ class ServerRegressionTests(unittest.TestCase):
     def raw_request(self, method, path, token=None, extra_headers=None):
         headers = dict(extra_headers or {})
         if token:
-            headers['Authorization'] = f'Bearer {token}'
+            headers['Cookie'] = f'{server.SESSION_COOKIE_NAME}={token}'
+            headers['X-CSRF-Token'] = token
         req = urllib.request.Request(f'{self.base_url}{path}', method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
@@ -101,7 +96,8 @@ class ServerRegressionTests(unittest.TestCase):
     def stream_request(self, path, payload, token=None):
         headers = {'Content-Type': 'application/json'}
         if token:
-            headers['Authorization'] = f'Bearer {token}'
+            headers['Cookie'] = f'{server.SESSION_COOKIE_NAME}={token}'
+            headers['X-CSRF-Token'] = token
         data = json.dumps(payload).encode('utf-8')
         req = urllib.request.Request(f'{self.base_url}{path}', data=data, method='POST', headers=headers)
         try:
@@ -128,20 +124,27 @@ class ServerRegressionTests(unittest.TestCase):
                 events.append((event, json.loads('\n'.join(data_lines))))
         return events
 
-    def register_user(self, nickname='student'):
-        status, payload = self.request('POST', '/api/auth/register', {
-            'name': 'Student',
-            'nickname': nickname,
-            'password': 'secret123',
-        })
-        self.assertEqual(status, 200, payload)
-        return payload['token'], payload['user']
+    def register_user(self, nickname='student', name='Student', password=None):
+        import secrets, time
+        token = secrets.token_urlsafe(32)
+        sub = secrets.token_hex(16)
+        with server.get_db() as db:
+            user_id = db.execute(
+                "INSERT INTO users(username,nickname,sub,created_at) VALUES(?,?,?,?)",
+                (name, nickname, sub, server.now_iso()),
+            ).lastrowid
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)", (
+                server.TodoHandler.token_digest(token), user_id, sub, 'sid', token,
+                int(time.time()) + server.SESSION_TTL_SECONDS, server.now_iso()))
+            row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            db.commit()
+        return token, server.public_user(row)
 
     def test_static_files_are_served_from_web_directory(self):
         status, headers, body = self.raw_request('GET', '/')
         self.assertEqual(status, 200)
         self.assertIn(b'app.js', body)
-        self.assertIn(b'i18n.js?v=timeline-nav-20260929', body)
+        self.assertIn(b'i18n.js?v=school-20261217', body)
 
         self.assertIn(b'style.css', body)
         self.assertEqual(body.count(b'<span>Language</span>'), 2)
@@ -215,19 +218,20 @@ class ServerRegressionTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_json_body_validation_and_api_not_found_contract(self):
-        status, payload = self.request('POST', '/api/auth/register', [])
+        token, _ = self.register_user()
+        status, payload = self.request('POST', '/api/tasks', [], token=token)
         self.assertEqual(status, 400, payload)
         self.assertEqual(payload['error'], 'json body must be an object')
 
         original_limit = server.MAX_JSON_BODY_BYTES
         server.MAX_JSON_BODY_BYTES = 64
         try:
-            status, payload = self.request('POST', '/api/auth/register', {
+            status, payload = self.request('POST', '/api/tasks', {
                 'name': 'Body Limit',
                 'nickname': 'body-limit',
                 'password': 'secret123',
                 'padding': 'x' * 100,
-            })
+            }, token=token)
         finally:
             server.MAX_JSON_BODY_BYTES = original_limit
         self.assertEqual(status, 413, payload)
@@ -284,19 +288,13 @@ class ServerRegressionTests(unittest.TestCase):
                     (user['id'],),
                 ).fetchone()
                 columns = [column[1] for column in conn.execute('PRAGMA table_info(managebac_sessions)')]
-                managebac_log_details = '\n'.join(
-                    log['detail_json'] for log in conn.execute(
-                        "SELECT detail_json FROM operation_logs WHERE action LIKE 'managebac.%'"
-                    ).fetchall()
-                )
+                self.assertFalse(conn.execute("PRAGMA table_info(operation_logs)").fetchall())
             self.assertIsNotNone(row)
             self.assertNotIn('plain-cookie-jar-one', row['encrypted_cookie_jar'])
             self.assertNotIn('student@example.com', row['encrypted_cookie_jar'])
             self.assertNotIn('managebac-password', row['encrypted_cookie_jar'])
             self.assertNotIn('account', columns)
             self.assertNotIn('password', columns)
-            self.assertNotIn('student@example.com', managebac_log_details)
-            self.assertNotIn('managebac-password', managebac_log_details)
 
             status, body = self.request('POST', '/api/managebac/tasks/preview', token=token)
             self.assertEqual(status, 200, body)
@@ -389,7 +387,7 @@ class ServerRegressionTests(unittest.TestCase):
         status, payload = self.request('POST', '/api/auth/register', {
             'name': 'Another User', 'nickname': 'another-user', 'password': 'secret123',
         }, extra_headers={'X-Forwarded-For': '203.0.113.24'})
-        self.assertEqual(status, 200, payload)
+        self.assertEqual(status, 404, payload)
         with server.get_db() as conn:
             tables = {row['name'] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'"
@@ -2011,7 +2009,7 @@ class ServerRegressionTests(unittest.TestCase):
         with server.get_db() as conn:
             initial_expiry = conn.execute(
                 'SELECT expires_at FROM sessions WHERE token = ?',
-                (token,),
+                (server.TodoHandler.token_digest(token),),
             ).fetchone()[0]
 
         status, payload = self.request('GET', '/api/auth/me', token=token)
@@ -2020,7 +2018,7 @@ class ServerRegressionTests(unittest.TestCase):
         with server.get_db() as conn:
             unchanged_expiry = conn.execute(
                 'SELECT expires_at FROM sessions WHERE token = ?',
-                (token,),
+                (server.TodoHandler.token_digest(token),),
             ).fetchone()[0]
             stale_expiry = (
                 int(time.time())
@@ -2030,7 +2028,7 @@ class ServerRegressionTests(unittest.TestCase):
             )
             conn.execute(
                 'UPDATE sessions SET expires_at = ? WHERE token = ?',
-                (stale_expiry, token),
+                (stale_expiry, server.TodoHandler.token_digest(token)),
             )
             conn.commit()
 
@@ -2042,7 +2040,7 @@ class ServerRegressionTests(unittest.TestCase):
         with server.get_db() as conn:
             refreshed_expiry = conn.execute(
                 'SELECT expires_at FROM sessions WHERE token = ?',
-                (token,),
+                (server.TodoHandler.token_digest(token),),
             ).fetchone()[0]
 
         self.assertGreater(refreshed_expiry, stale_expiry)
@@ -2083,130 +2081,22 @@ class ServerRegressionTests(unittest.TestCase):
         self.assertEqual(len(body['items']), 2)
         self.assertTrue(all(item['hasConflict'] for item in body['items']))
 
-    def test_successful_login_verifies_password_once(self):
-        self.register_user('login-user')
-        original_verify = server.verify_password
-        calls = []
 
-        def counting_verify(password, stored_hash):
-            calls.append(password)
-            return original_verify(password, stored_hash)
-
-        server.verify_password = counting_verify
-        try:
-            status, body = self.request('POST', '/api/auth/login', {
-                'nickname': 'LOGIN-USER',
-                'password': 'secret123',
-            })
-        finally:
-            server.verify_password = original_verify
-
-        self.assertEqual(status, 200, body)
-        self.assertEqual(calls, ['secret123'])
-
-    def test_operation_logs_do_not_store_forwarded_ip(self):
-        self.register_user('proxy-user')
-        status, body = self.request('POST', '/api/auth/login', {
-            'nickname': 'proxy-user', 'password': 'secret123',
-        }, extra_headers={'X-Forwarded-For': '203.0.113.9'})
-        self.assertEqual(status, 200, body)
-        with server.get_db() as conn:
-            row = conn.execute(
-                "SELECT action FROM operation_logs WHERE action='auth.login' ORDER BY id DESC LIMIT 1"
-            ).fetchone()
-            columns = {item['name'] for item in conn.execute(
-                'PRAGMA table_info(operation_logs)'
-            ).fetchall()}
-        self.assertEqual(row['action'], 'auth.login')
-        self.assertNotIn('ip', columns)
 
     def test_local_avatar_write_endpoints_are_gone(self):
         token, user = self.register_user('avatar-user')
-        self.assertEqual(user.get('avatarUrl'), '')
+        self.assertTrue(user["avatarUrl"].startswith(server.ACCOUNTS_ISSUER + "/avatars/"))
+        for method in ("POST", "DELETE"):
+            status, body = self.request(method, '/api/auth/avatar', {}, token=token)
+            self.assertEqual(status, 404, body)
 
-        status, body = self.request('POST', '/api/auth/avatar', self.avatar_payload(), token=token)
-        self.assertEqual(status, 410, body)
-        self.assertEqual(body['accountUrl'], server.ACCOUNTS_ISSUER + '/account')
 
-        status, body = self.request('DELETE', '/api/auth/avatar', token=token)
-        self.assertEqual(status, 410, body)
 
-    def test_existing_avatar_migration_compresses_to_webp_once(self):
-        _, user = self.register_user('legacy-avatar-user')
-        old_filename = f'legacy-avatar-{user["id"]}.png'
-        old_path = server.avatar_dir() / old_filename
-        Image.new('RGB', (640, 480), (48, 96, 160)).save(old_path, format='PNG')
-        with server.get_db() as conn:
-            conn.execute(
-                'UPDATE users SET avatar_file = ?, avatar_updated_at = ? WHERE id = ?',
-                (old_filename, '2026-01-01T00:00:00Z', user['id']),
-            )
-            conn.commit()
-
-        server.init_db()
-
-        with server.get_db() as conn:
-            migrated = conn.execute(
-                'SELECT avatar_file, avatar_updated_at FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-        new_filename = migrated['avatar_file']
-        new_path = server.avatar_dir() / new_filename
-        self.assertTrue(new_filename.endswith('.webp'))
-        self.assertNotEqual(new_filename, old_filename)
-        self.assertNotEqual(migrated['avatar_updated_at'], '2026-01-01T00:00:00Z')
-        self.assertFalse(old_path.exists())
-        self.assertLessEqual(new_path.stat().st_size, server.MAX_AVATAR_BYTES)
-        with Image.open(new_path) as image:
-            self.assertEqual(image.format, 'WEBP')
-            self.assertLessEqual(max(image.size), 256)
-
-        server.init_db()
-        with server.get_db() as conn:
-            rerun_filename = conn.execute(
-                'SELECT avatar_file FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()['avatar_file']
-        self.assertEqual(rerun_filename, new_filename)
-
-    def test_avatar_upload_rejects_unauthorized_and_invalid_images(self):
-        status, body = self.request('POST', '/api/auth/avatar', self.avatar_payload())
-        self.assertEqual(status, 401, body)
-
-        token, _ = self.register_user('avatar-invalid')
-        cases = [
-            self.avatar_payload(filename='avatar.jpg', content_type='image/png'),
-            self.avatar_payload(raw=b'not an image'),
-            self.avatar_payload(raw=b'\x89PNG\r\n\x1a\n' + (b'x' * server.MAX_AVATAR_BYTES)),
-        ]
-        for payload in cases:
-            with self.subTest(payload={key: payload[key] for key in ('filename', 'contentType')}):
-                status, body = self.request('POST', '/api/auth/avatar', payload, token=token)
-                self.assertEqual(status, 410, body)
-
-    def test_avatar_color_updates_for_text_avatar(self):
-        token, user = self.register_user('avatar-color')
-        self.assertEqual(user.get('avatarColor'), server.DEFAULT_AVATAR_COLOR)
-
-        status, body = self.request('PUT', '/api/auth/avatar-color', {'color': '#123abc'}, token=token)
-        self.assertEqual(status, 410, body)
-
-        status, body = self.request('GET', '/api/auth/me', token=token)
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body['user']['avatarColor'], server.DEFAULT_AVATAR_COLOR)
-
-        status, body = self.request('PUT', '/api/auth/avatar-color', {'color': 'javascript:bad'}, token=token)
-        self.assertEqual(status, 410, body)
 
     def test_avatar_static_path_rejects_traversal(self):
         status, _, _ = self.raw_request('GET', '/uploads/avatars/../todo-list.db')
         self.assertEqual(status, 404)
 
-    def test_avatar_static_file_rejects_oversized_legacy_file(self):
-        filename = 'oversized-legacy-avatar.png'
-        (server.avatar_dir() / filename).write_bytes(b'x' * (server.MAX_AVATAR_BYTES + 1))
-        status, _, _ = self.raw_request('GET', f'/uploads/avatars/{filename}')
-        self.assertEqual(status, 404)
 
     def test_admin_users_include_avatar_fields(self):
         admin_token, admin_user = self.register_user('admin-avatar-list')
@@ -2215,8 +2105,8 @@ class ServerRegressionTests(unittest.TestCase):
         try:
             conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (admin_user['id'],))
             conn.execute(
-                "UPDATE users SET auth_sub = ?, avatar_color = ? WHERE id = ?",
-                ('central-student-sub', '#123abc', student['id']),
+                "UPDATE users SET sub = ? WHERE id = ?",
+                ('central-student-sub', student['id']),
             )
             conn.commit()
         finally:
@@ -2230,7 +2120,6 @@ class ServerRegressionTests(unittest.TestCase):
             users_by_id[student['id']]['avatarUrl'],
             server.ACCOUNTS_ISSUER + '/avatars/central-student-sub',
         )
-        self.assertEqual(users_by_id[student['id']]['avatarColor'], '#123abc')
 
     def test_frontend_uses_due_date_task_grouping(self):
         app_js = APP_JS_PATH.read_text(encoding='utf-8')
@@ -2255,15 +2144,12 @@ class ServerRegressionTests(unittest.TestCase):
             'window.location.assign(`/auth/login?next=${encodeURIComponent(currentReturnPath())}`)',
             app_js,
         )
-        self.assertIn(
-            'window.location.assign(`/auth/login?screen_hint=signup&next=${next}`)',
-            app_js,
-        )
+        self.assertNotIn("screen_hint=signup", app_js)
         self.assertNotIn('AUTH_POPUP_CHANNEL_NAME', app_js)
         self.assertIn(
             'window.location.replace(`/auth/login?prompt=none&next=${next}`)', app_js
         )
-        self.assertIn('./app.js?v=timeline-nav-20260929', index_html)
+        self.assertIn('./app.js?v=school-20261217', index_html)
 
     def test_ai_frontend_explains_pending_task_placement(self):
         index_html = INDEX_HTML_PATH.read_text(encoding='utf-8')

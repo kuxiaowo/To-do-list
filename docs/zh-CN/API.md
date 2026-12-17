@@ -25,7 +25,7 @@ X-CSRF-Token: <csrf-token>  # 仅修改数据的请求需要
 请求体约束：
 
 - JSON 请求体顶层必须是对象。
-- 单个 JSON 请求体最大 5 MiB；头像上传的 base64 内容也包含在这个限制内。
+- 单个 JSON 请求体最大 5 MiB。
 - 未匹配的 `/api/...` 路径会返回 JSON 404，而不是 HTML 错误页。
 
 通用错误响应：
@@ -45,7 +45,7 @@ X-CSRF-Token: <csrf-token>  # 仅修改数据的请求需要
 ```json
 {
   "id": 1,
-  "name": "张三",
+  "username": "张三",
   "nickname": "zhangsan",
   "role": "student"
 }
@@ -140,9 +140,7 @@ GET /auth/login
 GET /auth/callback?code=<code>&state=<state>
 ```
 
-后端兑换授权码并校验 ID Token 和 UserInfo。若 `auth_sub` 尚无本站成员，则复制中央用户名和显示名称创建默认 `student`；以后资料独立，不持续同步。成功后设置本站会话 Cookie 并重定向到 `/`。
-
-旧接口 `POST /api/auth/register`、`POST /api/auth/login` 和 `PUT /api/auth/password` 在生产默认返回 `410 Gone`。
+学校在 Accounts 逐个开户。本站按 sub 建立成员，默认角色为 student。登录和后续状态校验更新 username 与审核后的 nickname。本站不提供注册、密码登录或修改资料的接口。
 
 ### 获取当前用户
 
@@ -157,7 +155,7 @@ GET /api/auth/me
   "csrfToken": "request-csrf-token",
   "user": {
     "id": 1,
-    "name": "张三",
+    "username": "张三",
     "nickname": "zhangsan",
     "role": "student"
   }
@@ -372,7 +370,7 @@ GET /api/tasks
   "readOnly": false,
   "user": {
     "id": 1,
-    "name": "张三",
+    "username": "张三",
     "nickname": "zhangsan",
     "role": "student"
   }
@@ -812,75 +810,6 @@ DELETE /api/habits/{id}
 ```
 
 说明：删除习惯会归档该习惯，并删除跨全部日期的所有未完成实例；已完成实例会作为历史记录保留。
-
-## 用户反馈接口
-
-### 获取我的反馈
-
-```http
-GET /api/feedback
-```
-
-响应：
-
-```json
-{
-  "feedback": [],
-  "feedbackLimitPerUser": 10
-}
-```
-
-状态码：
-
-- `200 OK`：获取成功。
-- `401 Unauthorized`：未登录。
-
-### 提交反馈
-
-```http
-POST /api/feedback
-```
-
-请求：
-
-```json
-{
-  "content": "希望增加导出功能"
-}
-```
-
-响应：
-
-```json
-{
-  "ok": true,
-  "feedback": {}
-}
-```
-
-状态码：
-
-- `201 Created`：提交成功。
-- `400 Bad Request`：内容为空或超过 1000 个字符。
-- `401 Unauthorized`：未登录。
-- `409 Conflict`：未回复反馈数量达到管理员设置的上限。
-
-### 删除我的反馈
-
-```http
-DELETE /api/feedback/{id}
-```
-
-响应：
-
-```json
-{
-  "ok": true,
-  "id": 1
-}
-```
-
-说明：只能删除当前登录用户自己的反馈。
 
 ## AI 助手接口
 
