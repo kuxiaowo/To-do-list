@@ -167,6 +167,33 @@ The rules are as follows:
 - Account names will have leading and trailing spaces removed and will be deduplicated in a case-insensitive manner.
 - The account saved by the task is ordinary text and does not have to come from a template. Therefore, the template only affects the drop-down list and does not automatically change the saved tasks.
 
+## Feedback
+
+After logging in, you can click the "Feedback" button in the upper right area of ​​the page.
+
+### Submit feedback
+
+Feedback content can be up to 1000 characters. Can fill in:
+
+- Problems encountered.
+- areas for improvement.
+- Questions about page display or operation.
+
+After submission, you can view the history in "My Feedback".
+
+### Feedback status and upper limit
+
+Each feedback has two statuses:
+
+- Pending reply: The administrator has not replied yet.
+- Replied: The administrator has filled in the reply.
+
+The system limits the number of "unanswered feedback", not the total number of feedback. That is to say:
+
+- When the number of unanswered feedback reaches the upper limit, new feedback cannot be submitted.
+- After the administrator replies, the feedback will no longer occupy the unanswered quota.
+- You can also delete old feedback to release quota; deleting feedback will also delete the administrator's reply.
+
 ## Theme and layout
 
 - The page supports switching between light and dark themes.
@@ -196,6 +223,20 @@ When entering the administrator background, the system will record an "administr
 - Number of tasks.
 - Daily scheduled quantity.
 - Last activity time.
+
+### User feedback
+
+"User Feedback" is used to centrally handle all user-submitted feedback.
+
+Administrators can:
+
+- View the feedback submitter, feedback content, status, submission time and administrator response.
+- Reply to feedback.
+- The editor has replied.
+- Remove feedback.
+- Set a maximum limit for unanswered feedback per user.
+
+Unanswered feedback limit must be an integer between 1 and 1000. This upper limit only counts feedback that needs to be responded to, and feedback that has been responded to does not count towards the quota.
 
 ### Traffic Statistics
 See the unified audit center in Accounts for traffic and operations.
