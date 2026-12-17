@@ -140,9 +140,7 @@ Creates one-time OIDC state, nonce, and PKCE verifier, stores the flow hash in S
 GET /auth/callback?code=<code>&state=<state>
 ```
 
-The backend exchanges the code and validates the ID Token and UserInfo. If the `auth_sub` has no local member, the central username and display name are copied once into a default `student` member. Profiles remain site-local afterward. Success sets the local session cookie and redirects to `/`.
-
-Legacy `POST /api/auth/register`, `POST /api/auth/login`, and `PUT /api/auth/password` return `410 Gone` by default in production.
+Accounts manages school-issued usernames and approved nicknames. The site stores sub, username and nickname and refreshes them during sign-in and subsequent account status checks. Local registration, login and profile changes are unavailable.
 
 ### Get the current user
 
@@ -812,75 +810,6 @@ Response:
 ```
 
 Note: Deleting a habit archives it and deletes all incomplete instances across every date. Completed instances are retained as historical records.
-
-## User feedback interface
-
-### Get my feedback
-
-```http
-GET /api/feedback
-```
-
-Response:
-
-```json
-{
-  "feedback": [],
-  "feedbackLimitPerUser": 10
-}
-```
-
-Status code:
-
-- `200 OK`: Obtained successfully.
-- `401 Unauthorized`: Not logged in.
-
-### Submit feedback
-
-```http
-POST /api/feedback
-```
-
-Request:
-
-```json
-{
-  "content": "Hope to add export function"
-}
-```
-
-Response:
-
-```json
-{
-  "ok": true,
-  "feedback": {}
-}
-```
-
-Status code:
-
-- `201 Created`: Submission successful.
-- `400 Bad Request`: Content is empty or exceeds 1000 characters.
-- `401 Unauthorized`: Not logged in.
-- `409 Conflict`: The number of unanswered feedback reaches the upper limit set by the administrator.
-
-### Delete my feedback
-
-```http
-DELETE /api/feedback/{id}
-```
-
-Response:
-
-```json
-{
-  "ok": true,
-  "id": 1
-}
-```
-
-Note: Only the currently logged in user's own feedback can be deleted.
 
 ## AI assistant interface
 

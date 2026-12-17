@@ -188,7 +188,6 @@
 
           <div class="feedback-quick-action">
             <el-button plain :disabled="!currentUser" @click="openManageBacSyncDialog">同步 MB</el-button>
-            <el-button type="primary" plain :disabled="!currentUser" @click="openFeedbackDialog" data-guide="feedback">反馈</el-button>
             <el-button plain @click="startGuide">帮助</el-button>
           </div>
 
@@ -196,7 +195,7 @@
               <button
                 class="avatar-button"
                 :class="{ 'is-guest': !currentUser }"
-                :title="currentUser ? `账号：${currentUser.nickname}` : '登录 / 注册'"
+                :title="currentUser ? `账号：${currentUser.nickname}` : '登录'"
                 :style="currentUser && !avatarImageUrl ? avatarFallbackStyle : null"
                 @click="accountMenuOpen = !accountMenuOpen"
               >
@@ -208,17 +207,10 @@
                 <div class="auth-title-row">
                   <div class="auth-title-main">
                     <div v-if="currentUser" class="account-profile-avatar-wrap">
-                      <button
-                        class="account-profile-avatar"
-                        type="button"
-                        title="前往账户中心修改头像"
-                        :style="avatarFallbackStyle"
-                        @click="openAvatarDialog"
-                      >
+                      <span class="account-profile-avatar" :style="avatarFallbackStyle">
                         <img v-if="avatarImageUrl" :src="avatarImageUrl" alt="" class="avatar-button-image" @error="markAvatarFailed(avatarImageUrl)">
                         <span v-else>{{ avatarText }}</span>
-                      </button>
-                      <div class="account-avatar-hint">在账户中心统一修改</div>
+                      </span>
                     </div>
                     <div>
                       <div class="auth-title">账号</div>
@@ -230,7 +222,7 @@
 
                 <div v-if="currentUser" class="auth-form">
                   <div class="account-setting-actions">
-                    <el-button text @click="openNicknameDialog">修改昵称</el-button>
+                    <el-button text @click="openAccount">管理统一账号</el-button>
                   </div>
                   <el-button v-if="isAdmin" type="primary" plain @click="openAdminMode('users')">进入管理员后台</el-button>
                   <el-button plain @click="openSettingsDialog">设置</el-button>
@@ -240,9 +232,9 @@
                 <div v-if="!currentUser">
                   <div class="auth-form nethub-auth-panel">
                     <div class="nethub-auth-mark" aria-hidden="true">N</div>
-                    <h3>注册或登录</h3>
+                    <h3>统一登录</h3>
                     <p class="nethub-auth-note">本网站使用 NetHub 账号登录，请前往账号管理界面</p>
-                    <el-button type="primary" @click="login">登录或注册 NetHub 账号后继续</el-button>
+                    <el-button type="primary" @click="login">登录 NetHub 账号后继续</el-button>
                   </div>
                 </div>
                 <a
@@ -498,13 +490,11 @@
       <aside class="admin-sidebar">
         <div>
           <h1 class="summary-title">管理员后台</h1>
-          <p class="summary-subtitle">按用户查看列表、日志、反馈和时间表；访问分析由账号中心统一提供。</p>
+          <p class="summary-subtitle">按用户查看列表和时间表；访问分析由账号中心统一提供。</p>
         </div>
         <nav class="admin-nav">
           <button class="admin-nav-button" :class="{ active: adminSection === 'users' }" type="button" @click="switchAdminSection('users')">用户列表</button>
-          <button class="admin-nav-button" :class="{ active: adminSection === 'logs' }" type="button" @click="switchAdminSection('logs')">用户日志</button>
-          <button class="admin-nav-button" :class="{ active: adminSection === 'feedback' }" type="button" @click="switchAdminSection('feedback')">用户反馈</button>
-          <a class="admin-nav-button" href="https://auth.nethub.wiki/admin/analytics">访问分析 ↗</a>
+          <a class="admin-nav-button" href="https://auth.nethub.wiki/admin/analytics?site=todo">访问分析 ↗</a>
           <button class="admin-nav-button" :class="{ active: adminSection === 'aiUsage' }" type="button" @click="switchAdminSection('aiUsage')">Token 使用情况</button>
           <button class="admin-nav-button" :class="{ active: adminSection === 'installerDownloads' }" type="button" @click="switchAdminSection('installerDownloads')">下载统计</button>
           <button class="admin-nav-button" :class="{ active: adminSection === 'timeline' }" type="button" @click="switchAdminSection('timeline')">用户时间表</button>
@@ -541,36 +531,12 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="姓名" min-width="180">
-              <template #default="{ row }">
-                <div v-if="String(adminEditingUserId) === String(row.id)" class="admin-name-editor">
-                  <el-input
-                    v-model="adminEditingName"
-                    size="small"
-                    maxlength="80"
-                    @keyup.enter="saveAdminUserName(row)"
-                    @keyup.esc="cancelAdminUserNameEdit"
-                  ></el-input>
-                  <el-button size="small" type="primary" @click="saveAdminUserName(row)">保存</el-button>
-                  <el-button size="small" plain @click="cancelAdminUserNameEdit">取消</el-button>
-                </div>
-                <div v-else class="admin-name-display">
-                  <span>{{ row.name }}</span>
-                  <el-button size="small" text @click="startAdminUserNameEdit(row)">编辑</el-button>
-                </div>
-              </template>
-            </el-table-column>
+            <el-table-column prop="name" label="用户名" min-width="150"></el-table-column>
             <el-table-column prop="nickname" label="昵称" min-width="130"></el-table-column>
             <el-table-column prop="role" label="角色" width="100"></el-table-column>
             <el-table-column prop="taskCount" label="任务" width="90"></el-table-column>
             <el-table-column prop="scheduleItemCount" label="每日安排" width="110"></el-table-column>
             <el-table-column prop="habitCount" label="习惯" width="90"></el-table-column>
-            <el-table-column label="最近登录" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.lastLoginAt) }}</template>
-            </el-table-column>
-            <el-table-column label="最近操作" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.lastOperationAt) }}</template>
-            </el-table-column>
             <el-table-column label="操作" width="110" fixed="right">
               <template #default="{ row }">
                 <el-button
@@ -593,114 +559,6 @@
               :page-size="adminUsersPageSize"
               :current-page="adminUsersPage"
               @current-change="adminUsersPage = $event"
-            ></el-pagination>
-          </div>
-        </section>
-
-        <section v-else-if="adminSection === 'logs'" class="admin-panel">
-          <div class="admin-panel-header">
-            <div>
-              <h2>用户日志</h2>
-              <p>先选择用户，再查看该用户的登录、任务和每日安排操作记录。</p>
-            </div>
-          </div>
-          <div class="admin-selector-row">
-            <el-select v-model="adminSelectedUserId" filterable placeholder="选择用户" style="width: min(420px, 100%);" @change="handleAdminUserChange">
-              <el-option v-for="user in adminUserOptions" :key="user.id" :label="user.label" :value="String(user.id)"></el-option>
-            </el-select>
-            <el-button plain :disabled="!adminSelectedUserId" @click="loadAdminLogs(1)">刷新日志</el-button>
-          </div>
-          <el-table :data="adminLogs" style="width: 100%;">
-            <el-table-column label="时间" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" min-width="140">
-              <template #default="{ row }">{{ adminActionLabel(row.action) }}</template>
-            </el-table-column>
-            <el-table-column prop="entityType" label="对象" width="120"></el-table-column>
-            <el-table-column prop="entityId" label="对象 ID" min-width="180"></el-table-column>
-            <el-table-column label="详情" min-width="260">
-              <template #default="{ row }">{{ adminLogDetail(row) || '—' }}</template>
-            </el-table-column>
-            <el-table-column prop="ip" label="IP" width="140"></el-table-column>
-          </el-table>
-          <div class="admin-pagination">
-            <el-pagination
-              background
-              layout="prev, pager, next, total"
-              :total="adminLogsTotal"
-              :page-size="adminLogsPageSize"
-              :current-page="adminLogsPage"
-              @current-change="loadAdminLogs"
-            ></el-pagination>
-          </div>
-        </section>
-
-        <section v-else-if="adminSection === 'feedback'" class="admin-panel">
-          <div class="admin-panel-header">
-            <div>
-              <h2>用户反馈</h2>
-              <p>查看所有用户提交的反馈，给出管理员回复，并控制每个用户可提交的反馈数量。</p>
-            </div>
-            <el-button plain @click="loadAdminFeedback(1)">刷新反馈</el-button>
-          </div>
-          <div class="feedback-limit-row">
-            <div>
-              <div class="daily-tools-title">每人未回复反馈上限</div>
-              <div class="daily-tools-subtitle">当前每个用户未回复的反馈最多可保留 {{ feedbackLimitPerUser }} 条，已回复的不占额度。</div>
-            </div>
-            <div class="feedback-limit-controls">
-              <el-input-number
-                v-model="adminFeedbackLimitDraft"
-                :min="1"
-                :max="1000"
-                :step="1"
-                step-strictly
-              ></el-input-number>
-              <el-button type="primary" plain @click="saveAdminFeedbackLimit">保存未回复上限</el-button>
-            </div>
-          </div>
-          <el-table :data="adminFeedback" style="width: 100%;">
-            <el-table-column label="时间" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
-            </el-table-column>
-            <el-table-column label="用户" min-width="180">
-              <template #default="{ row }">
-                {{ row.user ? `${row.user.name}（${row.user.nickname}）` : row.userId }}
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="100">
-              <template #default="{ row }">
-                <el-tag :type="feedbackStatusType(row.status)" effect="plain">{{ feedbackStatusLabel(row.status) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="反馈内容" min-width="260">
-              <template #default="{ row }">
-                <div class="feedback-table-text">{{ row.content }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="管理员回复" min-width="260">
-              <template #default="{ row }">
-                <div class="feedback-table-text">{{ row.adminReply || '—' }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="180" fixed="right">
-              <template #default="{ row }">
-                <el-button size="small" type="primary" plain @click="openAdminFeedbackReply(row)">
-                  {{ row.adminReply ? '编辑回复' : '回复' }}
-                </el-button>
-                <el-button size="small" type="danger" plain @click="deleteAdminFeedback(row)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-          <div class="admin-pagination">
-            <el-pagination
-              background
-              layout="prev, pager, next, total"
-              :total="adminFeedbackTotal"
-              :page-size="adminFeedbackPageSize"
-              :current-page="adminFeedbackPage"
-              @current-change="loadAdminFeedback"
             ></el-pagination>
           </div>
         </section>
@@ -1886,231 +1744,6 @@
       </template>
     </el-dialog>
 
-    <el-dialog
-      v-model="nicknameDialogVisible"
-      title="修改昵称"
-      width="min(92vw, 460px)"
-      destroy-on-close
-    >
-      <el-form :model="nicknameForm" label-width="88px" @submit.prevent>
-        <el-form-item label="新昵称">
-          <el-input
-            v-model="nicknameForm.nickname"
-            maxlength="32"
-            show-word-limit
-            autocomplete="username"
-            placeholder="请输入新的登录昵称"
-            @keyup.enter="saveNickname"
-          ></el-input>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <div class="dialog-footer">
-          <div></div>
-          <div class="right-actions">
-            <el-button @click="nicknameDialogVisible = false">取消</el-button>
-            <el-button type="primary" @click="saveNickname">保存</el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
-
-    <el-dialog
-      v-model="avatarDialogVisible"
-      title="修改头像"
-      width="min(94vw, 720px)"
-      destroy-on-close
-      @closed="resetAvatarDraft"
-    >
-      <div class="avatar-editor" v-loading="avatarLoading">
-        <input
-          ref="avatarFileInput"
-          class="avatar-file-input"
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          @change="handleAvatarFileChange"
-        >
-        <div class="avatar-editor-main">
-          <div class="avatar-crop-column">
-            <div
-              class="avatar-cropper"
-              :class="{ 'is-empty': !avatarImage }"
-              @pointerdown.prevent="startAvatarDrag"
-              @pointermove.prevent="moveAvatarDrag"
-              @pointerup.prevent="endAvatarDrag"
-              @pointercancel.prevent="endAvatarDrag"
-              @wheel.prevent="handleAvatarWheel"
-            >
-              <img
-                v-if="avatarSourceUrl"
-                :src="avatarSourceUrl"
-                alt=""
-                class="avatar-crop-image"
-                :style="avatarCropImageStyle"
-                draggable="false"
-              >
-              <div v-else class="avatar-empty-preview" :style="avatarDraftFallbackStyle">
-                <img v-if="avatarImageUrl" :src="avatarImageUrl" alt="">
-                <span v-else>{{ avatarText }}</span>
-              </div>
-              <div class="avatar-crop-mask"></div>
-            </div>
-            <el-slider
-              :model-value="avatarCrop.scale"
-              :min="avatarCrop.minScale"
-              :max="avatarCrop.maxScale"
-              :step="0.001"
-              :disabled="!avatarImage"
-              :show-tooltip="false"
-              @input="setAvatarScale"
-            ></el-slider>
-          </div>
-          <div class="avatar-preview-column">
-            <div class="avatar-preview" :style="!avatarPreviewUrl && !avatarImageUrl ? avatarDraftFallbackStyle : null">
-              <img v-if="avatarPreviewUrl" :src="avatarPreviewUrl" alt="">
-              <img v-else-if="avatarImageUrl" :src="avatarImageUrl" alt="">
-              <span v-else>{{ avatarText }}</span>
-            </div>
-            <div class="avatar-color-panel">
-              <div class="avatar-color-title">背景颜色</div>
-              <div class="avatar-color-picker-row">
-                <input
-                  class="avatar-color-picker"
-                  type="color"
-                  :value="avatarDraftColor"
-                  @input="setAvatarColorDraft($event.target.value)"
-                >
-                <span class="avatar-color-value">{{ avatarDraftColor.toUpperCase() }}</span>
-              </div>
-              <div class="avatar-rgb-fields">
-                <label>
-                  R
-                  <input type="number" min="0" max="255" :value="avatarDraftRgb.r" @input="setAvatarRgbPart('r', $event.target.value)">
-                </label>
-                <label>
-                  G
-                  <input type="number" min="0" max="255" :value="avatarDraftRgb.g" @input="setAvatarRgbPart('g', $event.target.value)">
-                </label>
-                <label>
-                  B
-                  <input type="number" min="0" max="255" :value="avatarDraftRgb.b" @input="setAvatarRgbPart('b', $event.target.value)">
-                </label>
-              </div>
-              <div class="avatar-color-options">
-                <button
-                  v-for="color in avatarQuickColors"
-                  :key="color"
-                  class="avatar-color-swatch"
-                  :class="{ active: color === avatarDraftColor }"
-                  :style="{ background: color }"
-                  type="button"
-                  :title="color"
-                  @click="setAvatarColorDraft(color)"
-                ></button>
-              </div>
-            </div>
-            <div class="avatar-editor-actions">
-              <el-button plain @click="chooseAvatarFile">选择图片</el-button>
-              <el-button v-if="avatarSourceUrl" plain @click="chooseAvatarFile">重新选择</el-button>
-              <el-button v-if="currentUser && currentUser.avatarUrl" plain type="danger" @click="deleteAvatar">移除头像</el-button>
-            </div>
-          </div>
-        </div>
-      </div>
-      <template #footer>
-        <div class="dialog-footer">
-          <div></div>
-          <div class="right-actions">
-            <el-button @click="avatarDialogVisible = false">取消</el-button>
-            <el-button type="primary" :disabled="!avatarCanSave" :loading="avatarLoading" @click="saveAvatar">保存</el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
-
-    <el-dialog
-      v-model="feedbackDialogVisible"
-      title="反馈"
-      width="min(92vw, 680px)"
-      destroy-on-close
-    >
-      <div class="feedback-dialog" v-loading="feedbackLoading">
-        <el-form :model="feedbackForm" label-width="80px" @submit.prevent>
-          <el-form-item label="反馈内容">
-            <el-input
-              v-model="feedbackForm.content"
-              type="textarea"
-              :rows="5"
-              maxlength="1000"
-              show-word-limit
-              placeholder="写下你遇到的问题、建议或希望改进的地方。"
-            ></el-input>
-          </el-form-item>
-          <el-form-item>
-            <el-button type="primary" :disabled="pendingFeedbackCount >= feedbackLimitPerUser" @click="submitFeedback">提交反馈</el-button>
-            <el-button plain @click="loadFeedback">刷新历史</el-button>
-          </el-form-item>
-        </el-form>
-
-        <div class="feedback-history">
-          <div class="feedback-history-header">
-            <h3>我的反馈</h3>
-            <span class="day-subtitle">未回复 {{ pendingFeedbackCount }} / {{ feedbackLimitPerUser }} 条</span>
-          </div>
-          <div class="feedback-limit-hint">未回复的反馈不能超过 {{ feedbackLimitPerUser }} 条，管理员回复后不再占用额度。</div>
-          <div v-if="feedbackItems.length" class="feedback-list">
-            <article v-for="item in feedbackItems" :key="item.id" class="feedback-item">
-              <div class="feedback-item-header">
-                <span>{{ formatDateTime(item.createdAt) }}</span>
-                <div class="feedback-item-actions">
-                  <el-tag :type="feedbackStatusType(item.status)" effect="plain">{{ feedbackStatusLabel(item.status) }}</el-tag>
-                  <el-button size="small" type="danger" plain @click="deleteFeedback(item)">删除</el-button>
-                </div>
-              </div>
-              <div class="feedback-content">{{ item.content }}</div>
-              <div v-if="item.adminReply" class="feedback-reply">
-                <strong>管理员回复：</strong>{{ item.adminReply }}
-              </div>
-            </article>
-          </div>
-          <div v-else class="empty-column">暂无反馈记录。</div>
-        </div>
-      </div>
-    </el-dialog>
-
-    <el-dialog
-      v-model="adminFeedbackReplyVisible"
-      title="回复反馈"
-      width="min(92vw, 620px)"
-      destroy-on-close
-    >
-      <div v-if="adminFeedbackActive" class="feedback-reply-dialog">
-        <div class="feedback-reply-source">
-          <div class="day-subtitle">
-            {{ adminFeedbackActive.user ? `${adminFeedbackActive.user.name}（${adminFeedbackActive.user.nickname}）` : adminFeedbackActive.userId }}
-            · {{ formatDateTime(adminFeedbackActive.createdAt) }}
-          </div>
-          <div class="feedback-content">{{ adminFeedbackActive.content }}</div>
-        </div>
-        <el-input
-          v-model="adminFeedbackReply"
-          type="textarea"
-          :rows="5"
-          maxlength="1000"
-          show-word-limit
-          placeholder="填写给用户的回复。"
-        ></el-input>
-      </div>
-      <template #footer>
-        <div class="dialog-footer">
-          <div></div>
-          <div class="right-actions">
-            <el-button @click="adminFeedbackReplyVisible = false">取消</el-button>
-            <el-button type="primary" @click="saveAdminFeedbackReply">保存回复</el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
 
     <el-dialog
       v-model="dialogVisible"
@@ -2510,8 +2143,7 @@
 
   <script src="./vendor/vue.global.prod.js"></script>
   <script src="./vendor/element-plus.full.min.js"></script>
-  <script src="./i18n.js?v=timeline-nav-20260929"></script>
-  <script src="./app.js?v=timeline-nav-20260929"></script>
+  <script src="./i18n.js?v=school-20261217"></script>
+  <script src="./app.js?v=school-20261217"></script>
 </body>
 </html>
-

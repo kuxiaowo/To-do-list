@@ -130,31 +130,7 @@ class D1GatewayContractTests(unittest.TestCase):
         self.assertIn("results = conn.batch(statements)", update_function)
         self.assertIn("habit was modified concurrently", update_function)
 
-    def test_d1_feedback_limit_is_enforced_by_conditional_insert(self):
-        source = Path(__file__).resolve().parents[1].joinpath("server.py").read_text(encoding="utf-8")
-        start = source.index("    def handle_create_feedback(")
-        end = source.index("\n    def handle_delete_feedback(", start)
-        function = source[start:end]
-        self.assertIn("SELECT ?, ?, ?, '', NULL, 'pending', ?, ?", function)
-        self.assertIn("status != 'replied') < ?", function)
-        self.assertIn("results = conn.batch([", function)
-        self.assertIn("if results[0].rowcount != 1", function)
 
-    def test_d1_registration_and_login_group_related_writes(self):
-        source = Path(__file__).resolve().parents[1].joinpath("server.py").read_text(encoding="utf-8")
-        register_start = source.index("    def handle_auth_register(")
-        login_start = source.index("\n    def handle_auth_login(", register_start)
-        register = source[register_start:login_start]
-        self.assertIn("results = conn.batch([", register)
-        self.assertNotIn("INSERT INTO registration_attempt_logs", register)
-        self.assertIn("operation_log_statement", register)
-        self.assertNotIn("reserved = conn.execute", register)
-
-        session_start = source.index("    def issue_session_response(")
-        session = source[session_start:]
-        self.assertIn("login_detail: dict | None = None", session)
-        self.assertIn("conn.batch([", session)
-        self.assertIn("'auth.login'", session)
 
     def test_d1_admin_user_delete_is_one_batch(self):
         source = Path(__file__).resolve().parents[1].joinpath("server.py").read_text(encoding="utf-8")

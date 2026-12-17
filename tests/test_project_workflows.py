@@ -1,7 +1,6 @@
 import base64
 import json
 import os
-import sqlite3
 import tempfile
 import threading
 import unittest
@@ -27,13 +26,9 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.turnstile_patch.start()
         self.original_data_dir = server.DATA_DIR
         self.original_db_path = server.DB_PATH
-        self.original_iterations = server.PASSWORD_ITERATIONS
-        self.original_legacy_auth = server.LEGACY_AUTH_ENABLED
         self.temp_dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         server.DATA_DIR = Path(self.temp_dir.name)
         server.DB_PATH = server.DATA_DIR / 'todo-list.db'
-        server.PASSWORD_ITERATIONS = 1_000
-        server.LEGACY_AUTH_ENABLED = True
         server.init_db()
 
         self.httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.TodoHandler)
@@ -48,8 +43,6 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.thread.join(timeout=5)
         server.DATA_DIR = self.original_data_dir
         server.DB_PATH = self.original_db_path
-        server.PASSWORD_ITERATIONS = self.original_iterations
-        server.LEGACY_AUTH_ENABLED = self.original_legacy_auth
         self.temp_dir.cleanup()
 
     def request(self, method, path, payload=None, token=None, extra_headers=None):
@@ -59,7 +52,8 @@ class ProjectWorkflowTests(unittest.TestCase):
             data = json.dumps(payload).encode('utf-8')
             headers['Content-Type'] = 'application/json'
         if token:
-            headers['Authorization'] = f'Bearer {token}'
+            headers['Cookie'] = f'{server.SESSION_COOKIE_NAME}={token}'
+            headers['X-CSRF-Token'] = token
         req = urllib.request.Request(f'{self.base_url}{path}', data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
@@ -79,7 +73,8 @@ class ProjectWorkflowTests(unittest.TestCase):
     def raw_request(self, method, path, token=None):
         headers = {}
         if token:
-            headers['Authorization'] = f'Bearer {token}'
+            headers['Cookie'] = f'{server.SESSION_COOKIE_NAME}={token}'
+            headers['X-CSRF-Token'] = token
         req = urllib.request.Request(f'{self.base_url}{path}', method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
@@ -90,14 +85,21 @@ class ProjectWorkflowTests(unittest.TestCase):
             finally:
                 error.close()
 
-    def register_user(self, nickname='student', name='Student', password='secret123'):
-        status, payload = self.request('POST', '/api/auth/register', {
-            'name': name,
-            'nickname': nickname,
-            'password': password,
-        })
-        self.assertEqual(status, HTTPStatus.OK, payload)
-        return payload['token'], payload['user']
+    def register_user(self, nickname='student', name='Student', password=None):
+        import secrets, time
+        token = secrets.token_urlsafe(32)
+        sub = secrets.token_hex(16)
+        with server.get_db() as db:
+            user_id = db.execute(
+                "INSERT INTO users(username,nickname,sub,created_at) VALUES(?,?,?,?)",
+                (name, nickname, sub, server.now_iso()),
+            ).lastrowid
+            db.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)", (
+                server.TodoHandler.token_digest(token), user_id, sub, 'sid', token,
+                int(time.time()) + server.SESSION_TTL_SECONDS, server.now_iso()))
+            row = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+            db.commit()
+        return token, server.public_user(row)
 
     def make_admin(self, user_id):
         with server.get_db() as conn:
@@ -173,55 +175,18 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertEqual(status, HTTPStatus.NOT_FOUND)
 
     def test_auth_profile_and_session_lifecycle(self):
-        status, payload = self.request('POST', '/api/auth/register', {
-            'name': 'Short Password',
-            'nickname': 'short-password',
-            'password': '123',
-        })
-        self.assertEqual(status, HTTPStatus.BAD_REQUEST)
-        self.assertEqual(payload['error'], 'password must be at least 6 characters')
-
         token, user = self.register_user('student')
-
-        status, payload = self.request('POST', '/api/auth/register', {
-            'name': 'Duplicate',
-            'nickname': 'STUDENT',
-            'password': 'secret123',
-        })
-        self.assertEqual(status, HTTPStatus.CONFLICT)
 
         status, payload = self.request('GET', '/api/auth/me', token=token)
         self.assertEqual(status, HTTPStatus.OK)
         self.assertEqual(payload['user']['id'], user['id'])
 
         status, payload = self.request('PUT', '/api/auth/nickname', {'nickname': 'renamed'}, token=token)
-        self.assertEqual(status, HTTPStatus.OK, payload)
-        self.assertEqual(payload['user']['nickname'], 'renamed')
-
-        status, payload = self.request('PUT', '/api/auth/password', {
-            'currentPassword': 'wrong',
-            'newPassword': 'newsecret123',
-        }, token=token)
-        self.assertEqual(status, HTTPStatus.UNAUTHORIZED)
-
-        status, payload = self.request('PUT', '/api/auth/password', {
-            'currentPassword': 'secret123',
-            'newPassword': 'newsecret123',
-        }, token=token)
-        self.assertEqual(status, HTTPStatus.OK, payload)
-
-        status, payload = self.request('POST', '/api/auth/login', {
-            'nickname': 'renamed',
-            'password': 'secret123',
-        })
-        self.assertEqual(status, HTTPStatus.UNAUTHORIZED)
-
-        status, payload = self.request('POST', '/api/auth/login', {
-            'nickname': 'renamed',
-            'password': 'newsecret123',
-        })
-        self.assertEqual(status, HTTPStatus.OK, payload)
-        refreshed_token = payload['token']
+        self.assertEqual(status, HTTPStatus.NOT_FOUND)
+        for path in ("/api/auth/password", "/api/feedback"):
+            status, _ = self.request("PUT", path, {}, token=token)
+            self.assertEqual(status, HTTPStatus.NOT_FOUND)
+        refreshed_token = token
 
         status, payload = self.request('POST', '/api/auth/logout', token=refreshed_token)
         self.assertEqual(status, HTTPStatus.OK)
@@ -709,45 +674,6 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertTrue(all(not item['hasConflict'] for item in overlapping.values()))
         self.assertTrue(all(item['conflictIds'] == [] for item in overlapping.values()))
 
-    def test_feedback_limits_admin_reply_and_permissions(self):
-        admin_token, admin_user = self.register_user('admin', name='Admin')
-        self.make_admin(admin_user['id'])
-        user_token, user = self.register_user('feedback-user')
-
-        status, payload = self.request('GET', '/api/admin/users', token=user_token)
-        self.assertEqual(status, HTTPStatus.FORBIDDEN)
-
-        status, payload = self.request('PUT', '/api/admin/feedback-settings', {
-            'feedbackLimitPerUser': 1,
-        }, token=admin_token)
-        self.assertEqual(status, HTTPStatus.OK, payload)
-        self.assertEqual(payload['feedbackLimitPerUser'], 1)
-
-        status, payload = self.request('POST', '/api/feedback', {'content': 'First feedback'}, token=user_token)
-        self.assertEqual(status, HTTPStatus.CREATED, payload)
-        feedback_id = payload['feedback']['id']
-
-        status, payload = self.request('POST', '/api/feedback', {'content': 'Second feedback'}, token=user_token)
-        self.assertEqual(status, HTTPStatus.CONFLICT)
-        self.assertEqual(payload['error'], 'feedback limit reached')
-
-        status, payload = self.request('PUT', f'/api/admin/feedback/{feedback_id}/reply', {
-            'reply': 'Received',
-        }, token=admin_token)
-        self.assertEqual(status, HTTPStatus.OK, payload)
-        self.assertEqual(payload['feedback']['status'], 'replied')
-
-        status, payload = self.request('POST', '/api/feedback', {'content': 'Second feedback'}, token=user_token)
-        self.assertEqual(status, HTTPStatus.CREATED, payload)
-
-        status, payload = self.request('GET', '/api/admin/users', token=admin_token)
-        self.assertEqual(status, HTTPStatus.OK)
-        listed = {entry['id']: entry for entry in payload['users']}
-        self.assertIn(user['id'], listed)
-
-        status, payload = self.request('GET', f"/api/admin/users/{user['id']}/logs?page=1&pageSize=10", token=admin_token)
-        self.assertEqual(status, HTTPStatus.OK)
-        self.assertGreaterEqual(payload['total'], 1)
 
     def test_admin_readonly_timeline_and_user_delete_cascade(self):
         admin_token, admin_user = self.register_user('admin2', name='Admin')
@@ -793,7 +719,6 @@ class ProjectWorkflowTests(unittest.TestCase):
         for marker in [
             'settingsDialogVisible',
             'aiApprovalVisible',
-            'feedbackDialogVisible',
             'habitDialogVisible',
             'scheduleDialogVisible',
             "adminSection === 'aiUsage'",
@@ -810,8 +735,6 @@ class ProjectWorkflowTests(unittest.TestCase):
         deploy_script = Path('deploy-first-run.sh').read_text(encoding='utf-8')
 
         for endpoint in [
-            '/api/auth/register',
-            '/api/auth/login',
             '/auth/login',
             '/auth/callback',
             '/auth/backchannel-logout',
@@ -819,7 +742,6 @@ class ProjectWorkflowTests(unittest.TestCase):
             '/api/schedule-items',
             '/api/habits',
             '/api/schedule-config',
-            '/api/feedback',
         ]:
             self.assertIn(endpoint, api_doc)
 

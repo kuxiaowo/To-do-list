@@ -15,7 +15,7 @@
 - 登录采用 Accounts 的 OIDC Authorization Code + PKCE S256；客户端密钥只保存在后端。
 - 本站使用随机、不透明、`HttpOnly + SameSite=Lax` Cookie；生产环境同时启用 `Secure`。数据库只保存会话 token 哈希，不把凭证写入 `localStorage`。
 - 修改数据的 Cookie 会话请求必须通过 `X-CSRF-Token` 校验。服务端 session 默认有效期为 7 天，访问受保护接口时滑动刷新。
-- 本地密码注册、登录和修改密码在硬切换后关闭；旧 PBKDF2 哈希只允许迁入不可登录归档表。
+- 凭据和昵称审核统一由 Accounts 管理。
 - 回调严格校验 RS256 签名、issuer、audience、nonce、过期时间和 UserInfo 的 `sub`；state 与授权码流程记录只能使用一次。
 - Back-Channel Logout 校验签名、事件、受众、时间和 `jti`，并按中央 `sid` 或 `sub` 撤销本站会话。
 
@@ -23,14 +23,10 @@
 
 - JSON API 只接受顶层对象，请求体最大 5 MiB。
 - 任务标题、科目、备注、日期和布尔字段都由后端校验，不只依赖前端。
-- 头像上传限制为 PNG/JPEG/WebP，检查扩展名、声明的 Content-Type 和文件魔数；前端会将头像压缩为最高 256×256 的 WebP，单个头像最大 64 KiB。
-- 静态文件服务只允许 `index.html`、`app.js`、`i18n.js`、`style.css`、`vendor/` 和 `assets/`；头像文件名使用白名单校验，拒绝目录穿越。
 
 ## 管理员功能
 
-- 管理员接口需要 `role=admin`。
-- 删除用户会级联清理该用户任务、安排、习惯、会话、反馈和相关日志。
-- 下载统计、AI token 限额和安装包下载限额都只在管理员后台开放。
+本站管理员管理业务数据。访问与操作审计由 Accounts 提供。
 
 ## ManageBac 后端同步
 

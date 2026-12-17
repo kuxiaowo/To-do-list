@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import base64
-import binascii
 import gzip
 import hashlib
 import html
 import hmac
-import io
 import ipaddress
 import json
 import math
@@ -161,9 +158,6 @@ OIDC_REDIRECT_URI = os.environ.get(
 SESSION_COOKIE_SECURE = os.environ.get('TODO_SESSION_COOKIE_SECURE', 'true').lower() in {
     '1', 'true', 'yes', 'on'
 }
-LEGACY_AUTH_ENABLED = os.environ.get('TODO_LEGACY_AUTH_ENABLED', 'false').lower() in {
-    '1', 'true', 'yes', 'on'
-}
 SESSION_COOKIE_NAME = 'todo_session'
 OIDC_FLOW_COOKIE_NAME = 'todo_oidc_flow'
 OIDC_FLOW_TTL_SECONDS = 300
@@ -171,8 +165,6 @@ PASSWORD_ITERATIONS = 260_000
 SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 SESSION_REFRESH_INTERVAL_SECONDS = 60 * 60
 DB_BUSY_TIMEOUT_MS = 5_000
-DEFAULT_FEEDBACK_LIMIT_PER_USER = 10
-FEEDBACK_LIMIT_SETTING_KEY = 'feedback_limit_per_user'
 AI_TOKEN_LIMIT_SETTING_KEY = 'ai_token_limit_global'
 INSTALLER_DOWNLOAD_LIMIT_SETTING_KEY = 'managebac_installer_download_limit_global'
 DEFAULT_AI_TOKEN_WINDOW_HOURS = 24
@@ -196,19 +188,11 @@ MAX_TASK_DUE_AT_LENGTH = 32
 MAX_TASK_NOTE_LENGTH = 4000
 HABIT_SYNC_FUTURE_DAYS = 90
 MAX_HABIT_SYNC_FUTURE_DAYS = 365
-MAX_AVATAR_BYTES = 64 * 1024
 MAX_MANAGEBAC_ACCOUNT_LENGTH = 254
 MAX_MANAGEBAC_PASSWORD_LENGTH = 1024
 MANAGEBAC_LOGIN_FAILURE_LIMIT = 5
 MANAGEBAC_LOGIN_FAILURE_WINDOW_MINUTES = 15
 MANAGEBAC_USER_LOCKS = tuple(threading.Lock() for _ in range(32))
-AVATAR_CONTENT_TYPES = {
-    'image/png': 'png',
-    'image/jpeg': 'jpg',
-    'image/webp': 'webp',
-}
-AVATAR_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp'}
-DEFAULT_AVATAR_COLOR = '#6366f1'
 STATIC_FILE_PATHS = {'/index.html', '/app.js', '/i18n.js', '/style.css'}
 STATIC_DIRECTORY_PREFIXES = ('/vendor/', '/assets/')
 STATIC_GZIP_EXTENSIONS = {'.html', '.css', '.js', '.mjs', '.json', '.txt', '.svg'}
@@ -325,10 +309,6 @@ class ClosingConnection(sqlite3.Connection):
             self.close()
 
 
-def avatar_dir() -> Path:
-    return DATA_DIR / 'uploads' / 'avatars'
-
-
 def configure_db_connection(conn: sqlite3.Connection, *, enable_wal: bool = False) -> None:
     """Apply connection-local settings and optionally persist WAL mode."""
     if enable_wal:
@@ -348,29 +328,26 @@ def init_db() -> None:
     """Create the SQLite schema and apply small in-place migrations."""
     if DB_BACKEND != 'sqlite':
         # Schema deployment is intentionally a separate D1 migration step.
-        avatar_dir().mkdir(parents=True, exist_ok=True)
         return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    avatar_dir().mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(
         DB_PATH,
         timeout=DB_BUSY_TIMEOUT_MS / 1000,
         factory=ClosingConnection,
     ) as conn:
         configure_db_connection(conn, enable_wal=True)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+        if columns and (not {"sub","username","nickname"} <= columns or "password_hash" in columns):
+            raise RuntimeError("新版统一账号需要空数据库，请保留旧库并配置新路径。")
         conn.execute(
             '''
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                nickname TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL,
+                username TEXT NOT NULL,
+                nickname TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'student',
-                avatar_file TEXT NOT NULL DEFAULT '',
-                avatar_updated_at TEXT NOT NULL DEFAULT '',
-                avatar_color TEXT NOT NULL DEFAULT '#6366f1',
-                auth_sub TEXT,
+                sub TEXT NOT NULL UNIQUE,
                 created_at TEXT NOT NULL
             )
             '''
@@ -380,7 +357,7 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
-                auth_sub TEXT NOT NULL DEFAULT '',
+                sub TEXT NOT NULL DEFAULT '',
                 sid TEXT NOT NULL DEFAULT '',
                 csrf_token TEXT NOT NULL DEFAULT '',
                 expires_at INTEGER NOT NULL,
@@ -413,16 +390,6 @@ def init_db() -> None:
             CREATE TABLE IF NOT EXISTS backchannel_logout_jtis (
                 jti TEXT PRIMARY KEY,
                 received_at INTEGER NOT NULL
-            )
-            '''
-        )
-        conn.execute(
-            '''
-            CREATE TABLE IF NOT EXISTS archived_password_credentials (
-                user_id INTEGER PRIMARY KEY,
-                password_hash TEXT NOT NULL,
-                archived_at TEXT NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             )
             '''
         )
@@ -575,38 +542,10 @@ def init_db() -> None:
             )
             '''
         )
-        conn.execute(
-            '''
-            CREATE TABLE IF NOT EXISTS operation_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                actor_user_id INTEGER,
-                target_user_id INTEGER NOT NULL,
-                action TEXT NOT NULL,
-                entity_type TEXT NOT NULL,
-                entity_id TEXT,
-                detail_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                FOREIGN KEY(actor_user_id) REFERENCES users(id) ON DELETE SET NULL,
-                FOREIGN KEY(target_user_id) REFERENCES users(id) ON DELETE CASCADE
-            )
-            '''
-        )
-        conn.execute(
-            '''
-            CREATE TABLE IF NOT EXISTS feedback (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                content TEXT NOT NULL,
-                admin_reply TEXT NOT NULL DEFAULT '',
-                replied_by INTEGER,
-                status TEXT NOT NULL DEFAULT 'pending',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
-                FOREIGN KEY(replied_by) REFERENCES users(id) ON DELETE SET NULL
-            )
-            '''
-        )
+        conn.execute('''CREATE TABLE IF NOT EXISTS managebac_failures (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        )''')
         conn.execute(
             '''
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -702,13 +641,6 @@ def init_db() -> None:
             INSERT OR IGNORE INTO app_settings (key, value, updated_at)
             VALUES (?, ?, ?)
             ''',
-            (FEEDBACK_LIMIT_SETTING_KEY, str(DEFAULT_FEEDBACK_LIMIT_PER_USER), now_iso()),
-        )
-        conn.execute(
-            '''
-            INSERT OR IGNORE INTO app_settings (key, value, updated_at)
-            VALUES (?, ?, ?)
-            ''',
             (
                 AI_TOKEN_LIMIT_SETTING_KEY,
                 json.dumps({
@@ -733,48 +665,6 @@ def init_db() -> None:
                 now_iso(),
             ),
         )
-        nickname_duplicates = conn.execute(
-            '''
-            SELECT lower(nickname) AS nickname_key, COUNT(*) AS duplicate_count
-            FROM users
-            GROUP BY lower(nickname)
-            HAVING COUNT(*) > 1
-            '''
-        ).fetchall()
-        if nickname_duplicates:
-            duplicate_keys = ', '.join(str(row[0]) for row in nickname_duplicates[:5])
-            raise RuntimeError(
-                'Cannot create case-insensitive nickname index; duplicate nicknames exist: '
-                f'{duplicate_keys}'
-            )
-        conn.execute(
-            'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_nickname_nocase ON users(nickname COLLATE NOCASE)'
-        )
-
-        user_columns = {row[1] for row in conn.execute('PRAGMA table_info(users)').fetchall()}
-        if 'avatar_file' not in user_columns:
-            conn.execute("ALTER TABLE users ADD COLUMN avatar_file TEXT NOT NULL DEFAULT ''")
-        if 'avatar_updated_at' not in user_columns:
-            conn.execute("ALTER TABLE users ADD COLUMN avatar_updated_at TEXT NOT NULL DEFAULT ''")
-        if 'avatar_color' not in user_columns:
-            conn.execute(f"ALTER TABLE users ADD COLUMN avatar_color TEXT NOT NULL DEFAULT '{DEFAULT_AVATAR_COLOR}'")
-        if 'auth_sub' not in user_columns:
-            conn.execute('ALTER TABLE users ADD COLUMN auth_sub TEXT')
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth_sub ON users(auth_sub) "
-            "WHERE auth_sub IS NOT NULL AND auth_sub != ''"
-        )
-        session_columns = {row[1] for row in conn.execute('PRAGMA table_info(sessions)').fetchall()}
-        added_session_identity = False
-        for column_name in ('auth_sub', 'sid', 'csrf_token'):
-            if column_name not in session_columns:
-                conn.execute(
-                    f"ALTER TABLE sessions ADD COLUMN {column_name} TEXT NOT NULL DEFAULT ''"
-                )
-                added_session_identity = True
-        if added_session_identity:
-            # A hard cutover must never silently preserve legacy browser sessions.
-            conn.execute('DELETE FROM sessions')
         task_columns = {row[1] for row in conn.execute('PRAGMA table_info(tasks)').fetchall()}
         if 'subject' not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
@@ -821,10 +711,7 @@ def init_db() -> None:
             '''
         )
         conn.execute('CREATE INDEX IF NOT EXISTS idx_habits_user_active_archived ON habits(user_id, active, archived)')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_operation_logs_target_created ON operation_logs(target_user_id, created_at)')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_feedback_user_created ON feedback(user_id, created_at)')
         conn.commit()
-        migrate_existing_avatars(conn)
 
 
 def get_db():
@@ -857,30 +744,6 @@ def managebac_user_lock(user_id: int) -> threading.Lock:
 def managebac_login_failure_window_start() -> str:
     start = datetime.now(timezone.utc) - timedelta(minutes=MANAGEBAC_LOGIN_FAILURE_WINDOW_MINUTES)
     return start.strftime('%Y-%m-%dT%H:%M:%SZ')
-
-
-def hash_password(password: str) -> str:
-    """Return a self-describing PBKDF2 hash string for password storage."""
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, PASSWORD_ITERATIONS)
-    return 'pbkdf2_sha256${}${}${}'.format(
-        PASSWORD_ITERATIONS,
-        base64.b64encode(salt).decode('ascii'),
-        base64.b64encode(digest).decode('ascii'),
-    )
-
-
-def verify_password(password: str, stored_hash: str) -> bool:
-    try:
-        algorithm, iterations, salt_b64, digest_b64 = stored_hash.split('$', 3)
-        if algorithm != 'pbkdf2_sha256':
-            return False
-        salt = base64.b64decode(salt_b64)
-        expected = base64.b64decode(digest_b64)
-        actual = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, int(iterations))
-        return hmac.compare_digest(actual, expected)
-    except Exception:
-        return False
 
 
 def normalize_task(task: dict, user_id: int) -> dict:
@@ -1161,21 +1024,19 @@ def parse_ai_stream_content(content: str) -> tuple[str, object, str | None]:
 
 
 def public_user(row: sqlite3.Row | dict) -> dict:
-    auth_sub = str(row_value(row, 'auth_sub', '') or '').strip()
-    avatar_color = normalize_avatar_color(row_value(row, 'avatar_color', DEFAULT_AVATAR_COLOR))
+    sub = str(row_value(row, 'sub', '') or '').strip()
     return {
         'id': row['id'],
-        'name': row['name'],
+        'name': row['username'], 'username':row['username'],
         'nickname': row['nickname'],
         'role': row['role'],
-        'avatarUrl': central_avatar_url(auth_sub),
-        'avatarColor': avatar_color,
+        'avatarUrl': central_avatar_url(sub),
         'accountUrl': ACCOUNTS_ISSUER + '/account',
     }
 
 
-def central_avatar_url(auth_sub: str) -> str:
-    subject = str(auth_sub or '').strip()
+def central_avatar_url(sub: str) -> str:
+    subject = str(sub or '').strip()
     return f'{ACCOUNTS_ISSUER}/avatars/{subject}' if subject else ''
 
 
@@ -1183,169 +1044,6 @@ def row_value(row: sqlite3.Row | dict, key: str, default=''):
     if isinstance(row, sqlite3.Row):
         return row[key] if key in row.keys() else default
     return row.get(key, default)
-
-
-def avatar_url(avatar_file: str, avatar_updated_at: str = '') -> str:
-    avatar_file = str(avatar_file or '').strip()
-    if not is_safe_avatar_filename(avatar_file):
-        return ''
-    version = str(avatar_updated_at or '').strip()
-    suffix = f'?v={version}' if version else ''
-    return f'/uploads/avatars/{avatar_file}{suffix}'
-
-
-def normalize_avatar_color(value: str) -> str:
-    color = str(value or '').strip().lower()
-    return color if is_valid_avatar_color(color) else DEFAULT_AVATAR_COLOR
-
-
-def is_valid_avatar_color(value: str) -> bool:
-    color = str(value or '').strip().lower()
-    if len(color) != 7 or not color.startswith('#'):
-        return False
-    return all(char in '0123456789abcdef' for char in color[1:])
-
-
-def is_safe_avatar_filename(filename: str) -> bool:
-    filename = str(filename or '')
-    if not filename or '/' in filename or '\\' in filename or '\x00' in filename:
-        return False
-    if filename in {'.', '..'} or Path(filename).name != filename:
-        return False
-    stem, dot, ext = filename.rpartition('.')
-    if not stem or dot != '.' or ext.lower() not in AVATAR_EXTENSIONS:
-        return False
-    allowed = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.')
-    return all(char in allowed for char in filename)
-
-
-def avatar_magic_type(raw: bytes) -> str:
-    if raw.startswith(b'\x89PNG\r\n\x1a\n'):
-        return 'image/png'
-    if raw.startswith(b'\xff\xd8\xff'):
-        return 'image/jpeg'
-    if len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP':
-        return 'image/webp'
-    return ''
-
-
-def avatar_content_type(filename: str) -> str:
-    ext = filename.rpartition('.')[2].lower()
-    if ext == 'png':
-        return 'image/png'
-    if ext in {'jpg', 'jpeg'}:
-        return 'image/jpeg'
-    if ext == 'webp':
-        return 'image/webp'
-    return 'application/octet-stream'
-
-
-def cleanup_avatar_file(filename: str) -> None:
-    if not is_safe_avatar_filename(filename):
-        return
-    path = avatar_dir() / filename
-    try:
-        if path.is_file():
-            path.unlink()
-    except OSError:
-        pass
-
-
-def compressed_avatar_webp(source_path: Path) -> bytes:
-    try:
-        from PIL import Image, ImageOps, UnidentifiedImageError
-    except ImportError as exc:
-        raise RuntimeError(
-            'Pillow is required to compress existing avatars; run '
-            '`python -m pip install -r requirements.txt`.'
-        ) from exc
-
-    try:
-        with Image.open(source_path) as source:
-            image = ImageOps.exif_transpose(source)
-            image.load()
-            if image.mode not in {'RGB', 'RGBA'}:
-                image = image.convert('RGBA' if 'transparency' in image.info else 'RGB')
-
-            smallest = b''
-            for size in (256, 224, 192):
-                resized = image.copy()
-                resized.thumbnail((size, size), Image.Resampling.LANCZOS)
-                for quality in (62, 46, 32):
-                    output = io.BytesIO()
-                    resized.save(
-                        output,
-                        format='WEBP',
-                        quality=quality,
-                        method=6,
-                    )
-                    raw = output.getvalue()
-                    if not smallest or len(raw) < len(smallest):
-                        smallest = raw
-                    if len(raw) <= MAX_AVATAR_BYTES:
-                        return raw
-            return smallest
-    except (OSError, UnidentifiedImageError, ValueError) as exc:
-        raise ValueError(f'avatar image cannot be compressed: {source_path.name}') from exc
-
-
-def migrate_existing_avatars(conn: sqlite3.Connection) -> int:
-    rows = conn.execute(
-        "SELECT id, avatar_file FROM users WHERE avatar_file IS NOT NULL AND avatar_file != ''"
-    ).fetchall()
-    candidates: list[tuple[int, str, Path]] = []
-    for row in rows:
-        user_id = int(row[0])
-        filename = str(row[1] or '').strip()
-        if not is_safe_avatar_filename(filename):
-            continue
-        source_path = avatar_dir() / filename
-        try:
-            source_size = source_path.stat().st_size
-        except OSError:
-            continue
-        if source_path.suffix.lower() == '.webp' and source_size <= MAX_AVATAR_BYTES:
-            continue
-        candidates.append((user_id, filename, source_path))
-
-    migrated = 0
-    for user_id, old_filename, source_path in candidates:
-        new_filename = ''
-        temporary_path: Path | None = None
-        try:
-            raw = compressed_avatar_webp(source_path)
-            if not raw or len(raw) > MAX_AVATAR_BYTES or avatar_magic_type(raw) != 'image/webp':
-                raise ValueError(f'compressed avatar exceeds {MAX_AVATAR_BYTES} bytes')
-            new_filename = f'user-{user_id}-{secrets.token_urlsafe(12)}.webp'
-            target_path = avatar_dir() / new_filename
-            temporary_path = avatar_dir() / f'.{new_filename}.tmp'
-            temporary_path.write_bytes(raw)
-            os.replace(temporary_path, target_path)
-            cursor = conn.execute(
-                '''
-                UPDATE users
-                SET avatar_file = ?, avatar_updated_at = ?
-                WHERE id = ? AND avatar_file = ?
-                ''',
-                (new_filename, now_iso(), user_id, old_filename),
-            )
-            if cursor.rowcount != 1:
-                cleanup_avatar_file(new_filename)
-                continue
-            conn.commit()
-            cleanup_avatar_file(old_filename)
-            migrated += 1
-        except (OSError, ValueError, sqlite3.Error) as exc:
-            conn.rollback()
-            if temporary_path is not None:
-                try:
-                    temporary_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            if new_filename:
-                cleanup_avatar_file(new_filename)
-            print(f'Warning: kept existing avatar {old_filename!r}: {exc}')
-    return migrated
 
 
 def default_subject_template() -> list[dict]:
@@ -1779,62 +1477,6 @@ def public_habit(row: sqlite3.Row) -> dict:
     }
 
 
-def public_operation_log(row: sqlite3.Row) -> dict:
-    try:
-        detail = json.loads(row['detail_json'] or '{}')
-    except json.JSONDecodeError:
-        detail = {}
-    return {
-        'id': row['id'],
-        'actorUserId': row['actor_user_id'],
-        'targetUserId': row['target_user_id'],
-        'action': row['action'],
-        'entityType': row['entity_type'],
-        'entityId': row['entity_id'],
-        'detail': detail,
-        'createdAt': row['created_at'],
-    }
-
-
-def public_feedback(row: sqlite3.Row, include_user: bool = False) -> dict:
-    payload = {
-        'id': row['id'],
-        'userId': row['user_id'],
-        'content': row['content'],
-        'adminReply': row['admin_reply'],
-        'repliedBy': row['replied_by'],
-        'status': row['status'],
-        'createdAt': row['created_at'],
-        'updatedAt': row['updated_at'],
-    }
-    if include_user:
-        payload['user'] = {
-            'id': row['user_id'],
-            'name': row['user_name'],
-            'nickname': row['user_nickname'],
-        }
-    return payload
-
-
-def get_feedback_limit(conn: sqlite3.Connection) -> int:
-    row = conn.execute('SELECT value FROM app_settings WHERE key = ?', (FEEDBACK_LIMIT_SETTING_KEY,)).fetchone()
-    if not row:
-        return DEFAULT_FEEDBACK_LIMIT_PER_USER
-    try:
-        return max(1, int(row['value']))
-    except (TypeError, ValueError):
-        return DEFAULT_FEEDBACK_LIMIT_PER_USER
-
-
-def set_feedback_limit(conn: sqlite3.Connection, limit: int) -> None:
-    conn.execute(
-        '''
-        INSERT INTO app_settings (key, value, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-        ''',
-        (FEEDBACK_LIMIT_SETTING_KEY, str(limit), now_iso()),
-    )
 
 
 def default_ai_token_limit() -> dict:
@@ -2614,8 +2256,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_oidc_callback()
         if path == '/api/managebac-helper/installer':
             return self.handle_managebac_installer(send_body=True)
-        if path.startswith('/uploads/avatars/'):
-            return self.handle_avatar_file(path, send_body=True)
         if path.startswith('/api/admin/'):
             return self.handle_admin_get(path)
         if path == '/api/tasks':
@@ -2628,8 +2268,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_get_schedule_config()
         if path == '/api/subject-template':
             return self.handle_get_subject_template()
-        if path == '/api/feedback':
-            return self.handle_list_feedback()
         if path == '/api/auth/me':
             return self.handle_auth_me()
         if path == '/api/managebac/session':
@@ -2649,8 +2287,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == '/api/managebac-helper/installer':
             return self.handle_managebac_installer(send_body=False)
-        if path.startswith('/uploads/avatars/'):
-            return self.handle_avatar_file(path, send_body=False)
         if not is_allowed_static_path(path):
             self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
             return
@@ -2664,14 +2300,8 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_admin_clear_all_ai_token_limits()
         if path == '/api/admin/installer-downloads/clear-user-limits':
             return self.handle_admin_clear_all_installer_download_limits()
-        if path == '/api/auth/register':
-            return self.handle_auth_register()
-        if path == '/api/auth/login':
-            return self.handle_auth_login()
         if path == '/api/auth/logout':
             return self.handle_auth_logout()
-        if path == '/api/auth/avatar':
-            return self.handle_auth_update_avatar()
         if path == '/api/managebac/session':
             return self.handle_managebac_login()
         if path == '/api/managebac/tasks/preview':
@@ -2686,20 +2316,12 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_create_schedule_item()
         if path == '/api/habits':
             return self.handle_create_habit()
-        if path == '/api/feedback':
-            return self.handle_create_feedback()
         if path.startswith('/api/'):
             return self.write_json({'error': 'not found'}, status=HTTPStatus.NOT_FOUND)
         self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
 
     def do_PUT(self):
         path = urlparse(self.path).path
-        if path == '/api/auth/nickname':
-            return self.handle_auth_update_nickname()
-        if path == '/api/auth/password':
-            return self.handle_auth_update_password()
-        if path == '/api/auth/avatar-color':
-            return self.handle_auth_update_avatar_color()
         if path == '/api/admin/ai-usage/global-limit':
             return self.handle_admin_update_ai_global_limit()
         if path == '/api/admin/installer-downloads/global-limit':
@@ -2709,14 +2331,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.handle_admin_update_user_ai_token_limit(parts[3])
         if len(parts) == 5 and parts[:3] == ['api', 'admin', 'users'] and parts[4] == 'installer-download-limit':
             return self.handle_admin_update_user_installer_download_limit(parts[3])
-        if path == '/api/admin/feedback-settings':
-            return self.handle_admin_update_feedback_settings()
-        if path.startswith('/api/admin/feedback/') and path.endswith('/reply'):
-            parts = path.strip('/').split('/')
-            if len(parts) == 5:
-                return self.handle_admin_reply_feedback(parts[3])
-        if path.startswith('/api/admin/users/'):
-            return self.handle_admin_update_user(path.rsplit('/', 1)[-1])
         if path.startswith('/api/tasks/'):
             return self.handle_update_task(path.rsplit('/', 1)[-1])
         if path.startswith('/api/schedule-items/'):
@@ -2735,17 +2349,11 @@ class TodoHandler(SimpleHTTPRequestHandler):
 
     def do_DELETE(self):
         path = urlparse(self.path).path
-        if path.startswith('/api/admin/feedback/'):
-            return self.handle_admin_delete_feedback(path.rsplit('/', 1)[-1])
         parts = path.strip('/').split('/')
         if len(parts) == 5 and parts[:3] == ['api', 'admin', 'users'] and parts[4] == 'ai-token-limit':
             return self.handle_admin_clear_user_ai_token_limit(parts[3])
         if len(parts) == 5 and parts[:3] == ['api', 'admin', 'users'] and parts[4] == 'installer-download-limit':
             return self.handle_admin_clear_user_installer_download_limit(parts[3])
-        if path.startswith('/api/feedback/'):
-            return self.handle_delete_feedback(path.rsplit('/', 1)[-1])
-        if path == '/api/auth/avatar':
-            return self.handle_auth_delete_avatar()
         if path == '/api/managebac/session':
             return self.handle_managebac_disconnect()
         if path.startswith('/api/admin/users/'):
@@ -2764,61 +2372,9 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return self.write_json({'error': 'not found'}, status=HTTPStatus.NOT_FOUND)
         self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
 
-    def handle_avatar_file(self, path: str, send_body: bool = True):
-        prefix = '/uploads/avatars/'
-        filename = unquote(path[len(prefix):]) if path.startswith(prefix) else ''
-        if not is_safe_avatar_filename(filename):
-            self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
-            return
-        file_path = avatar_dir() / filename
-        if not file_path.is_file():
-            self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
-            return
-        try:
-            file_obj = file_path.open('rb')
-        except OSError:
-            self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
-            return
-        try:
-            try:
-                size = os.fstat(file_obj.fileno()).st_size
-            except OSError:
-                self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
-                return
-            if size > MAX_AVATAR_BYTES:
-                self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
-                return
-            self.send_response(HTTPStatus.OK)
-            self.send_header('Content-Type', avatar_content_type(filename))
-            self.send_header('Content-Length', str(size))
-            self.send_header('Cache-Control', 'public, max-age=31536000, immutable')
-            self.end_headers()
-            if send_body:
-                self.stream_file(file_obj)
-        finally:
-            file_obj.close()
-
     def managebac_login_failure_count(self, conn: sqlite3.Connection, user_id: int) -> int:
         window_start = managebac_login_failure_window_start()
-        last_success = conn.execute(
-            '''
-            SELECT MAX(created_at)
-            FROM operation_logs
-            WHERE target_user_id = ? AND action = 'managebac.login'
-            ''',
-            (user_id,),
-        ).fetchone()[0]
-        cutoff = max(window_start, str(last_success or ''))
-        return int(conn.execute(
-            '''
-            SELECT COUNT(*)
-            FROM operation_logs
-            WHERE target_user_id = ?
-              AND action = 'managebac.login_failed'
-              AND created_at > ?
-            ''',
-            (user_id, cutoff),
-        ).fetchone()[0])
+        return int(conn.execute('SELECT COUNT(*) FROM managebac_failures WHERE user_id=? AND created_at>?', (user_id,window_start)).fetchone()[0])
 
     def handle_managebac_session_status(self):
         user = self.require_user()
@@ -3188,22 +2744,16 @@ class TodoHandler(SimpleHTTPRequestHandler):
 
     def current_user(self):
         """Resolve the opaque session cookie and periodically slide its expiration."""
-        self._auth_via_legacy_bearer = False
         raw_token = self.request_cookie(SESSION_COOKIE_NAME)
-        auth = self.headers.get('Authorization', '')
-        if not raw_token and LEGACY_AUTH_ENABLED and auth.lower().startswith('bearer '):
-            raw_token = auth.split(' ', 1)[1].strip()
-            self._auth_via_legacy_bearer = bool(raw_token)
         if not raw_token:
             return None
-        token = raw_token if self._auth_via_legacy_bearer else self.token_digest(raw_token)
+        token = self.token_digest(raw_token)
         now = int(time.time())
         with get_db() as conn:
             row = conn.execute(
                 '''
-                SELECT users.id, users.name, users.nickname, users.role,
-                       users.avatar_file, users.avatar_updated_at, users.avatar_color,
-                       users.auth_sub, sessions.expires_at, sessions.sid, sessions.csrf_token
+                SELECT users.id, users.username, users.nickname, users.role,
+                       users.sub, sessions.expires_at, sessions.sid, sessions.csrf_token
                 FROM sessions
                 JOIN users ON users.id = sessions.user_id
                 WHERE sessions.token = ?
@@ -3227,8 +2777,8 @@ class TodoHandler(SimpleHTTPRequestHandler):
                     (now + SESSION_TTL_SECONDS, token, refresh_before),
                 )
                 conn.commit()
-            self._analytics_user_sub = str(row['auth_sub'] or '')
-            return row
+            self._analytics_user_sub = str(row['sub'] or '')
+            return dict(row)
 
     def require_user(self):
         user = self.current_user()
@@ -3237,7 +2787,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return None
         if not self.central_user_allowed(user):
             return None
-        if self.command not in {'GET', 'HEAD'} and not self._auth_via_legacy_bearer:
+        if self.command not in {'GET', 'HEAD'}:
             csrf = self.headers.get('X-CSRF-Token', '')
             if not csrf or not hmac.compare_digest(csrf, str(user['csrf_token'])):
                 self.write_json({'error': 'csrf validation failed'}, status=HTTPStatus.FORBIDDEN)
@@ -3247,7 +2797,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
     def central_user_allowed(self, user):
         from nethub_status import AccountStatusUnavailable, read_account_status
         try:
-            status = read_account_status(ACCOUNTS_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, str(user['auth_sub'] or ''))
+            status = read_account_status(ACCOUNTS_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, str(user['sub'] or ''))
         except AccountStatusUnavailable:
             self.write_json({'error': '账号中心暂时不可用，请稍后重试'}, status=HTTPStatus.SERVICE_UNAVAILABLE)
             return False
@@ -3257,6 +2807,11 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 conn.commit()
             self.write_json({'error': '账号已被全站封禁或停用'}, status=HTTPStatus.FORBIDDEN)
             return False
+        if status.get("username") and (user["username"],user["nickname"]) != (status["username"],status["nickname"]):
+            with get_db() as conn:
+                conn.execute('UPDATE users SET username=?,nickname=? WHERE sub=?',(status['username'],status['nickname'],user['sub']))
+                conn.commit()
+            user.update(username=status['username'],nickname=status['nickname'])
         return True
 
     @staticmethod
@@ -3394,7 +2949,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 verifier=str(flow['code_verifier']),
                 nonce=str(flow['nonce']),
             )
-        except OIDCError as exc:
+        except OIDCError:
             return self.write_auth_error(
                 '暂时无法完成统一登录，请稍后重试。',
                 status=HTTPStatus.BAD_GATEWAY,
@@ -3402,102 +2957,23 @@ class TodoHandler(SimpleHTTPRequestHandler):
         raw_session = secrets.token_urlsafe(48)
         csrf_token = secrets.token_urlsafe(32)
         with get_db() as conn:
-            user = conn.execute('SELECT * FROM users WHERE auth_sub = ?', (identity.sub,)).fetchone()
-            if isinstance(conn, D1GatewayConnection):
-                created_at = now_iso()
-                statements = []
-                if user is None:
-                    nickname = self.available_nickname(conn, identity.username, identity.sub)
-                    generated_user_id = secrets.randbelow(2**62 - 1) + 1
-                    statements.extend([
-                        (
-                            '''INSERT INTO users
-                               (id, name, nickname, password_hash, role, avatar_file,
-                                avatar_updated_at, avatar_color, auth_sub, created_at)
-                               VALUES (?, ?, ?, '', 'student', '', '', ?, ?, ?)
-                               ON CONFLICT DO NOTHING''',
-                            (generated_user_id, identity.display_name[:64], nickname,
-                             DEFAULT_AVATAR_COLOR, identity.sub, created_at),
-                        ),
-                        (
-                             '''INSERT INTO operation_logs
-                               (actor_user_id,target_user_id,action,entity_type,entity_id,
-                                detail_json,created_at)
-                               SELECT id,id,'auth.oidc_first_login','user',CAST(id AS TEXT),?,?
-                               FROM users WHERE id=?''',
-                            (json.dumps({'authSub': identity.sub}, ensure_ascii=False),
-                             created_at, generated_user_id),
-                        ),
-                    ])
-                statements.extend([
-                    (
-                        '''INSERT INTO sessions
-                           (token,user_id,auth_sub,sid,csrf_token,expires_at,created_at)
-                           SELECT ?,id,?,?,?,?,? FROM users WHERE auth_sub=?''',
-                        (self.token_digest(raw_session), identity.sub, identity.sid,
-                         csrf_token, now + SESSION_TTL_SECONDS, created_at, identity.sub),
-                    ),
-                    (
-                        '''INSERT INTO operation_logs
-                           (actor_user_id,target_user_id,action,entity_type,entity_id,
-                            detail_json,created_at)
-                           SELECT id,id,'auth.oidc_login','user',CAST(id AS TEXT),'{}',?
-                           FROM users WHERE auth_sub=?''',
-                        (created_at, identity.sub),
-                    ),
-                ])
-                results = conn.batch(statements)
-                session_result = results[-2]
-                if session_result.rowcount != 1 and user is None:
-                    # A different subject may have claimed the same nickname
-                    # after our availability check.  The first batch wrote
-                    # nothing because every dependent INSERT is conditional;
-                    # retry once with the now-suffixed available nickname.
-                    generated_user_id = secrets.randbelow(2**62 - 1) + 1
-                    nickname = self.available_nickname(conn, identity.username, identity.sub)
-                    statements[0] = (
-                        statements[0][0],
-                        (generated_user_id, identity.display_name[:64], nickname,
-                         DEFAULT_AVATAR_COLOR, identity.sub, created_at),
-                    )
-                    statements[1] = (
-                        statements[1][0],
-                        (json.dumps({'authSub': identity.sub}, ensure_ascii=False),
-                         created_at, generated_user_id),
-                    )
-                    results = conn.batch(statements)
-                    session_result = results[-2]
-                if session_result.rowcount != 1:
-                    raise D1Error('OIDC user/session batch did not create a session')
-                user = conn.execute('SELECT * FROM users WHERE auth_sub = ?', (identity.sub,)).fetchone()
+            now_text = now_iso()
+            statements = [
+                ("INSERT INTO users(username,nickname,sub,created_at) VALUES(?,?,?,?) "
+                 "ON CONFLICT(sub) DO UPDATE SET username=excluded.username, nickname=excluded.nickname",
+                 (identity.username,identity.display_name,identity.sub,now_text)),
+                ("INSERT INTO sessions(token,user_id,sub,sid,csrf_token,expires_at,created_at) "
+                 "SELECT ?,id,sub,?,?,?,? FROM users WHERE sub=?",
+                 (self.token_digest(raw_session),identity.sid,csrf_token,now+SESSION_TTL_SECONDS,now_text,identity.sub)),
+            ]
+            if isinstance(conn,D1GatewayConnection):
+                conn.batch([{"sql":sql,"params":list(params)} for sql,params in statements])
             else:
-                conn.execute('BEGIN IMMEDIATE')
-                if user is None:
-                    nickname = self.available_nickname(conn, identity.username, identity.sub)
-                    cursor = conn.execute(
-                        '''
-                        INSERT INTO users
-                        (name, nickname, password_hash, role, avatar_file, avatar_updated_at,
-                         avatar_color, auth_sub, created_at)
-                        VALUES (?, ?, '', 'student', '', '', ?, ?, ?)
-                        ''',
-                        (identity.display_name[:64], nickname, DEFAULT_AVATAR_COLOR,
-                         identity.sub, now_iso()),
-                    )
-                    user_id = int(cursor.lastrowid)
-                    user = conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
-                    self.log_operation(conn, user_id, user_id, 'auth.oidc_first_login',
-                                       'user', str(user_id), {'authSub': identity.sub})
-                conn.execute(
-                    '''INSERT INTO sessions
-                       (token,user_id,auth_sub,sid,csrf_token,expires_at,created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)''',
-                    (self.token_digest(raw_session), int(user['id']), identity.sub,
-                     identity.sid, csrf_token, now + SESSION_TTL_SECONDS, now_iso()),
-                )
-                self.log_operation(conn, int(user['id']), int(user['id']),
-                                   'auth.oidc_login', 'user', str(user['id']))
+                for sql,params in statements:
+                    conn.execute(sql,params)
                 conn.commit()
+            self._analytics_user_sub = identity.sub
+            self._audit_action = "auth.oidc_login"
         return self.redirect_to(
             return_path,
             cookies=[
@@ -3505,19 +2981,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 self.cookie_header(OIDC_FLOW_COOKIE_NAME, '', 0),
             ],
         )
-
-    @staticmethod
-    def available_nickname(conn: sqlite3.Connection, username: str, sub: str) -> str:
-        base = username.strip()[:32] or f'user-{sub[:8]}'
-        candidate = base
-        suffix_number = 0
-        while conn.execute(
-            'SELECT 1 FROM users WHERE nickname = ? COLLATE NOCASE', (candidate,)
-        ).fetchone():
-            suffix_number += 1
-            suffix = f'-{sub[:8]}' if suffix_number == 1 else f'-{sub[:6]}-{suffix_number}'
-            candidate = base[: 32 - len(suffix)] + suffix
-        return candidate
 
     def handle_backchannel_logout(self):
         try:
@@ -3549,7 +3012,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 session_sql = (
                     'DELETE FROM sessions WHERE sid = ?'
                     if claims.get('sid')
-                    else 'DELETE FROM sessions WHERE auth_sub = ?'
+                    else 'DELETE FROM sessions WHERE sub = ?'
                 )
                 session_value = str(claims.get('sid') or claims['sub'])
                 conn.batch([
@@ -3571,7 +3034,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
                         conn.execute('DELETE FROM sessions WHERE sid = ?', (str(claims['sid']),))
                     else:
                         conn.execute(
-                            'DELETE FROM sessions WHERE auth_sub = ?', (str(claims['sub']),)
+                            'DELETE FROM sessions WHERE sub = ?', (str(claims['sub']),)
                         )
                     conn.execute(
                         'DELETE FROM backchannel_logout_jtis WHERE received_at < ?', (now - 86400,)
@@ -3598,22 +3061,12 @@ class TodoHandler(SimpleHTTPRequestHandler):
         entity_id: str | None = None,
         detail: dict | None = None,
     ) -> None:
-        conn.execute(
-            '''
-            INSERT INTO operation_logs
-            (actor_user_id, target_user_id, action, entity_type, entity_id, detail_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''',
-            (
-                actor_user_id,
-                target_user_id,
-                action,
-                entity_type,
-                entity_id,
-                json.dumps(detail or {}, ensure_ascii=False),
-                now_iso(),
-            ),
-        )
+        self._audit_action = action
+        if action == 'managebac.login_failed':
+            conn.execute("DELETE FROM managebac_failures WHERE created_at<=?", (managebac_login_failure_window_start(),))
+            conn.execute("INSERT INTO managebac_failures VALUES (?,?)",(target_user_id,now_iso()))
+        elif action == 'managebac.login':
+            conn.execute("DELETE FROM managebac_failures WHERE user_id=?", (target_user_id,))
 
     def operation_log_statement(
         self,
@@ -3628,27 +3081,10 @@ class TodoHandler(SimpleHTTPRequestHandler):
         where_params: tuple | list = (),
         created_at: str | None = None,
     ) -> dict:
-        """Build a log INSERT that can participate in an atomic D1 batch."""
-        sql = '''
-            INSERT INTO operation_logs
-            (actor_user_id, target_user_id, action, entity_type, entity_id, detail_json, created_at)
-            SELECT ?, ?, ?, ?, ?, ?, ?
-        '''
-        if where_sql:
-            sql += f' WHERE {where_sql}'
-        return {
-            'sql': sql,
-            'params': [
-                actor_user_id,
-                target_user_id,
-                action,
-                entity_type,
-                entity_id,
-                json.dumps(detail or {}, ensure_ascii=False),
-                created_at or now_iso(),
-                *where_params,
-            ],
-        }
+        self._audit_action = action
+        if action == 'managebac.login':
+            return {'sql':'DELETE FROM managebac_failures WHERE user_id=?','params':[target_user_id]}
+        return {'sql':'SELECT 1','params':[]}
 
     def fetch_tasks_for_user(self, conn: sqlite3.Connection, user_id: int) -> list[dict]:
         rows = conn.execute(
@@ -4079,10 +3515,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
         parts = path.strip('/').split('/')
         if parts == ['api', 'admin', 'users']:
             return self.handle_admin_users()
-        if parts == ['api', 'admin', 'feedback']:
-            return self.handle_admin_feedback()
-        if parts == ['api', 'admin', 'feedback-settings']:
-            return self.handle_admin_feedback_settings()
         if parts == ['api', 'admin', 'ai-usage', 'summary']:
             return self.handle_admin_ai_usage_summary()
         if parts == ['api', 'admin', 'installer-downloads', 'summary']:
@@ -4100,13 +3532,11 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 return self.handle_admin_user_habits(target_user_id)
             if parts[4] == 'schedule-config':
                 return self.handle_admin_user_schedule_config(target_user_id)
-            if parts[4] == 'logs':
-                return self.handle_admin_user_logs(target_user_id)
         return self.write_json({'error': 'not found'}, status=HTTPStatus.NOT_FOUND)
 
     def ensure_user_exists(self, conn: sqlite3.Connection, user_id: int):
         row = conn.execute(
-            'SELECT id, name, nickname, role, created_at, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
+            'SELECT id, username, nickname, role, created_at, sub FROM users WHERE id = ?',
             (user_id,),
         ).fetchone()
         return row
@@ -4179,7 +3609,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
             users_total = conn.execute('SELECT COUNT(*) FROM users').fetchone()[0]
             user_rows = conn.execute(
                 '''
-                SELECT users.id, users.name, users.nickname, users.role,
+                SELECT users.id, users.username, users.nickname, users.role,
                        MAX(ai_usage_logs.created_at) AS last_used_at,
                        COUNT(ai_usage_logs.id) AS total_calls,
                        COALESCE(SUM(ai_usage_logs.prompt_tokens), 0) AS total_prompt_tokens,
@@ -4204,7 +3634,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 user_payload.append({
                     'user': {
                         'id': row['id'],
-                        'name': row['name'],
+                        'name': row['username'],
                         'nickname': row['nickname'],
                         'role': row['role'],
                     },
@@ -4444,7 +3874,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
             users_total = conn.execute('SELECT COUNT(*) FROM users').fetchone()[0]
             user_rows = conn.execute(
                 '''
-                SELECT users.id, users.name, users.nickname, users.role,
+                SELECT users.id, users.username, users.nickname, users.role,
                        MAX(installer_download_logs.created_at) AS last_generated_at,
                        COUNT(installer_download_logs.id) AS total_links
                 FROM users
@@ -4466,7 +3896,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 user_payload.append({
                     'user': {
                         'id': row['id'],
-                        'name': row['name'],
+                        'name': row['username'],
                         'nickname': row['nickname'],
                         'role': row['role'],
                     },
@@ -4625,19 +4055,15 @@ class TodoHandler(SimpleHTTPRequestHandler):
         with get_db() as conn:
             rows = conn.execute(
                 '''
-                SELECT users.id, users.name, users.nickname, users.role, users.created_at,
-                       users.avatar_file, users.avatar_updated_at, users.avatar_color,
-                       users.auth_sub,
+                SELECT users.id, users.username, users.nickname, users.role, users.created_at,
+                       users.sub,
                        COUNT(DISTINCT tasks.id) AS task_count,
                        COUNT(DISTINCT schedule_items.id) AS schedule_item_count,
-                       COUNT(DISTINCT habits.id) AS habit_count,
-                       MAX(operation_logs.created_at) AS last_operation_at,
-                       MAX(CASE WHEN operation_logs.action = 'auth.login' THEN operation_logs.created_at END) AS last_login_at
+                       COUNT(DISTINCT habits.id) AS habit_count
                 FROM users
                 LEFT JOIN tasks ON tasks.user_id = users.id
                 LEFT JOIN schedule_items ON schedule_items.user_id = users.id
                 LEFT JOIN habits ON habits.user_id = users.id AND habits.archived = 0
-                LEFT JOIN operation_logs ON operation_logs.target_user_id = users.id
                 GROUP BY users.id
                 ORDER BY users.created_at DESC, users.id DESC
                 '''
@@ -4646,238 +4072,18 @@ class TodoHandler(SimpleHTTPRequestHandler):
             'users': [
                 {
                     'id': row['id'],
-                    'name': row['name'],
+                    'name': row['username'],
                     'nickname': row['nickname'],
                     'role': row['role'],
-                    'avatarUrl': central_avatar_url(row['auth_sub']),
-                    'avatarColor': normalize_avatar_color(row['avatar_color']),
+                    'avatarUrl': central_avatar_url(row['sub']),
                     'createdAt': row['created_at'],
                     'taskCount': row['task_count'],
                     'scheduleItemCount': row['schedule_item_count'],
                     'habitCount': row['habit_count'],
-                    'lastOperationAt': row['last_operation_at'],
-                    'lastLoginAt': row['last_login_at'],
                 }
                 for row in rows
             ]
         })
-
-    def handle_admin_feedback(self):
-        query = parse_qs(urlparse(self.path).query)
-        try:
-            page = max(1, int(query.get('page', ['1'])[0]))
-            page_size = min(100, max(1, int(query.get('pageSize', ['50'])[0])))
-        except ValueError:
-            return self.write_json({'error': 'invalid pagination'}, status=HTTPStatus.BAD_REQUEST)
-        offset = (page - 1) * page_size
-        with get_db() as conn:
-            feedback_limit = get_feedback_limit(conn)
-            total = conn.execute('SELECT COUNT(*) FROM feedback').fetchone()[0]
-            rows = conn.execute(
-                '''
-                SELECT feedback.id, feedback.user_id, feedback.content, feedback.admin_reply,
-                       feedback.replied_by, feedback.status, feedback.created_at, feedback.updated_at,
-                       users.name AS user_name, users.nickname AS user_nickname
-                FROM feedback
-                JOIN users ON users.id = feedback.user_id
-                ORDER BY feedback.created_at DESC, feedback.id DESC
-                LIMIT ? OFFSET ?
-                ''',
-                (page_size, offset),
-            ).fetchall()
-        return self.write_json({
-            'feedback': [public_feedback(row, include_user=True) for row in rows],
-            'total': total,
-            'page': page,
-            'pageSize': page_size,
-            'feedbackLimitPerUser': feedback_limit,
-        })
-
-    def handle_admin_feedback_settings(self):
-        with get_db() as conn:
-            feedback_limit = get_feedback_limit(conn)
-        return self.write_json({'feedbackLimitPerUser': feedback_limit})
-
-    def handle_admin_update_feedback_settings(self):
-        admin = self.require_admin()
-        if not admin:
-            return
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        try:
-            feedback_limit = int(payload.get('feedbackLimitPerUser'))
-        except (TypeError, ValueError):
-            return self.write_json({'error': 'invalid feedback limit', 'message': '未回复反馈上限必须是数字。'}, status=HTTPStatus.BAD_REQUEST)
-        if feedback_limit < 1 or feedback_limit > 1000:
-            return self.write_json({'error': 'feedback limit out of range', 'message': '未回复反馈上限必须在 1 到 1000 之间。'}, status=HTTPStatus.BAD_REQUEST)
-
-        with get_db() as conn:
-            old_limit = get_feedback_limit(conn)
-            detail = {'oldPendingLimit': old_limit, 'newPendingLimit': feedback_limit}
-            if isinstance(conn, D1GatewayConnection):
-                statements = [{'sql': '''INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at''',
-                    'params': [FEEDBACK_LIMIT_SETTING_KEY, str(feedback_limit), now_iso()]}]
-                if old_limit != feedback_limit:
-                    statements.append(self.operation_log_statement(int(admin['id']), int(admin['id']),
-                        'admin.feedback.limit_update', 'setting', FEEDBACK_LIMIT_SETTING_KEY, detail))
-                conn.batch(statements)
-            else:
-                set_feedback_limit(conn, feedback_limit)
-                if old_limit != feedback_limit:
-                    self.log_operation(conn, int(admin['id']), int(admin['id']),
-                        'admin.feedback.limit_update', 'setting', FEEDBACK_LIMIT_SETTING_KEY, detail)
-                conn.commit()
-        return self.write_json({'ok': True, 'feedbackLimitPerUser': feedback_limit})
-
-    def handle_admin_reply_feedback(self, feedback_id_text: str):
-        admin = self.require_admin()
-        if not admin:
-            return
-        try:
-            feedback_id = int(feedback_id_text)
-        except ValueError:
-            return self.write_json({'error': 'invalid feedback id'}, status=HTTPStatus.BAD_REQUEST)
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        reply = str(payload.get('reply', '')).strip()
-        if not reply:
-            return self.write_json({'error': 'reply is required', 'message': '回复内容不能为空。'}, status=HTTPStatus.BAD_REQUEST)
-        if len(reply) > 1000:
-            return self.write_json({'error': 'reply is too long', 'message': '回复内容不能超过 1000 个字符。'}, status=HTTPStatus.BAD_REQUEST)
-        now = now_iso()
-        with get_db() as conn:
-            row = conn.execute('SELECT id, user_id, content, updated_at FROM feedback WHERE id = ?', (feedback_id,)).fetchone()
-            if not row:
-                return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
-            update_sql = '''
-                UPDATE feedback
-                SET admin_reply = ?, replied_by = ?, status = 'replied', updated_at = ?
-                WHERE id = ? AND updated_at = ?
-            '''
-            if isinstance(conn, D1GatewayConnection):
-                results = conn.batch([
-                    {'sql': update_sql, 'params': [reply, admin['id'], now, feedback_id, row['updated_at']]},
-                    self.operation_log_statement(
-                        int(admin['id']), int(row['user_id']), 'admin.feedback.reply',
-                        'feedback', str(feedback_id), {'reply': reply},
-                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ? AND updated_at = ?)',
-                        where_params=(feedback_id, now), created_at=now,
-                    ),
-                ])
-                if results[0].rowcount != 1:
-                    return self.write_json({'error': 'feedback was modified concurrently'}, status=HTTPStatus.CONFLICT)
-            else:
-                conn.execute(update_sql.replace(' AND updated_at = ?', ''), (reply, admin['id'], now, feedback_id))
-                self.log_operation(
-                    conn, int(admin['id']), int(row['user_id']), 'admin.feedback.reply',
-                    'feedback', str(feedback_id), {'reply': reply},
-                )
-                conn.commit()
-            updated = conn.execute(
-                '''
-                SELECT feedback.id, feedback.user_id, feedback.content, feedback.admin_reply,
-                       feedback.replied_by, feedback.status, feedback.created_at, feedback.updated_at,
-                       users.name AS user_name, users.nickname AS user_nickname
-                FROM feedback
-                JOIN users ON users.id = feedback.user_id
-                WHERE feedback.id = ?
-                ''',
-                (feedback_id,),
-            ).fetchone()
-        return self.write_json({'ok': True, 'feedback': public_feedback(updated, include_user=True)})
-
-    def handle_admin_delete_feedback(self, feedback_id_text: str):
-        admin = self.require_admin()
-        if not admin:
-            return
-        try:
-            feedback_id = int(feedback_id_text)
-        except ValueError:
-            return self.write_json({'error': 'invalid feedback id'}, status=HTTPStatus.BAD_REQUEST)
-
-        with get_db() as conn:
-            row = conn.execute(
-                '''
-                SELECT feedback.id, feedback.user_id, feedback.content, feedback.admin_reply,
-                       users.name AS user_name, users.nickname AS user_nickname
-                FROM feedback
-                JOIN users ON users.id = feedback.user_id
-                WHERE feedback.id = ?
-                ''',
-                (feedback_id,),
-            ).fetchone()
-            if not row:
-                return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
-            detail = {
-                'user': f"{row['user_name']}({row['user_nickname']})",
-                'content': row['content'],
-                'hadReply': bool(row['admin_reply']),
-            }
-            if isinstance(conn, D1GatewayConnection):
-                results = conn.batch([
-                    self.operation_log_statement(
-                        int(admin['id']), int(row['user_id']), 'admin.feedback.delete',
-                        'feedback', str(feedback_id), detail,
-                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ?)',
-                        where_params=(feedback_id,),
-                    ),
-                    {'sql': 'DELETE FROM feedback WHERE id = ?', 'params': [feedback_id]},
-                ])
-                if results[-1].rowcount != 1:
-                    return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
-            else:
-                conn.execute('DELETE FROM feedback WHERE id = ?', (feedback_id,))
-                self.log_operation(
-                    conn, int(admin['id']), int(row['user_id']), 'admin.feedback.delete',
-                    'feedback', str(feedback_id), detail,
-                )
-                conn.commit()
-        return self.write_json({'ok': True, 'id': feedback_id})
-
-    def handle_admin_update_user(self, user_id_text: str):
-        admin = self.require_admin()
-        if not admin:
-            return
-        try:
-            user_id = int(user_id_text)
-        except ValueError:
-            return self.write_json({'error': 'invalid user id'}, status=HTTPStatus.BAD_REQUEST)
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        name = str(payload.get('name', '')).strip()
-        if not name:
-            return self.write_json({'error': 'name is required', 'message': '姓名不能为空。'}, status=HTTPStatus.BAD_REQUEST)
-        if len(name) > 80:
-            return self.write_json({'error': 'name is too long', 'message': '姓名不能超过 80 个字符。'}, status=HTTPStatus.BAD_REQUEST)
-        with get_db() as conn:
-            user = self.ensure_user_exists(conn, user_id)
-            if not user:
-                return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-            if user['name'] == name:
-                return self.write_json({'ok': True, 'user': public_user(user)})
-            detail = {'oldName': user['name'], 'newName': name, 'nickname': user['nickname']}
-            if isinstance(conn, D1GatewayConnection):
-                results = conn.batch([
-                    {'sql': 'UPDATE users SET name = ? WHERE id = ? AND name = ?',
-                     'params': [name, user_id, user['name']]},
-                    self.operation_log_statement(
-                        int(admin['id']), user_id, 'admin.user.update', 'user', str(user_id), detail,
-                        where_sql='EXISTS (SELECT 1 FROM users WHERE id = ? AND name = ?)',
-                        where_params=(user_id, name),
-                    ),
-                ])
-                if results[0].rowcount != 1:
-                    return self.write_json({'error': 'user was modified concurrently'}, status=HTTPStatus.CONFLICT)
-            else:
-                conn.execute('UPDATE users SET name = ? WHERE id = ?', (name, user_id))
-                self.log_operation(conn, int(admin['id']), user_id, 'admin.user.update', 'user', str(user_id), detail)
-                conn.commit()
-            updated = self.ensure_user_exists(conn, user_id)
-        return self.write_json({'ok': True, 'user': public_user(updated)})
 
     def handle_admin_delete_user(self, user_id_text: str):
         admin = self.require_admin()
@@ -4899,15 +4105,11 @@ class TodoHandler(SimpleHTTPRequestHandler):
             task_count = conn.execute('SELECT COUNT(*) FROM tasks WHERE user_id = ?', (user_id,)).fetchone()[0]
             schedule_count = conn.execute('SELECT COUNT(*) FROM schedule_items WHERE user_id = ?', (user_id,)).fetchone()[0]
             habit_count = conn.execute('SELECT COUNT(*) FROM habits WHERE user_id = ?', (user_id,)).fetchone()[0]
-            log_count = conn.execute('SELECT COUNT(*) FROM operation_logs WHERE target_user_id = ?', (user_id,)).fetchone()[0]
-            feedback_count = conn.execute('SELECT COUNT(*) FROM feedback WHERE user_id = ?', (user_id,)).fetchone()[0]
             detail = {
-                'deletedUser': {'id': user['id'], 'name': user['name'], 'nickname': user['nickname'], 'role': user['role']},
+                'deletedUser': {'id': user['id'], 'name': user['username'], 'nickname': user['nickname'], 'role': user['role']},
                 'deletedTaskCount': int(task_count),
                 'deletedScheduleItemCount': int(schedule_count),
                 'deletedHabitCount': int(habit_count),
-                'deletedFeedbackCount': int(feedback_count),
-                'deletedLogCount': int(log_count),
             }
             mutations = [
                 ('DELETE FROM sessions WHERE user_id = ?', (user_id,)),
@@ -4916,10 +4118,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 ('DELETE FROM tasks WHERE user_id = ?', (user_id,)),
                 ('DELETE FROM schedule_template_versions WHERE user_id = ?', (user_id,)),
                 ('DELETE FROM schedule_day_overrides WHERE user_id = ?', (user_id,)),
-                ('UPDATE feedback SET replied_by = NULL WHERE replied_by = ?', (user_id,)),
-                ('DELETE FROM feedback WHERE user_id = ?', (user_id,)),
-                ('UPDATE operation_logs SET actor_user_id = NULL WHERE actor_user_id = ?', (user_id,)),
-                ('DELETE FROM operation_logs WHERE target_user_id = ?', (user_id,)),
             ]
             if isinstance(conn, D1GatewayConnection):
                 statements = [{'sql': sql, 'params': list(params)} for sql, params in mutations]
@@ -4978,179 +4176,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
             config = self.fetch_schedule_config_for_user(conn, user_id)
         return self.write_json({**config, 'readOnly': True, 'user': public_user(user)})
-
-    def handle_admin_user_logs(self, user_id: int):
-        query = parse_qs(urlparse(self.path).query)
-        try:
-            page = max(1, int(query.get('page', ['1'])[0]))
-            page_size = min(100, max(1, int(query.get('pageSize', ['50'])[0])))
-        except ValueError:
-            return self.write_json({'error': 'invalid pagination'}, status=HTTPStatus.BAD_REQUEST)
-        offset = (page - 1) * page_size
-        with get_db() as conn:
-            user = self.ensure_user_exists(conn, user_id)
-            if not user:
-                return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-            total = conn.execute(
-                'SELECT COUNT(*) FROM operation_logs WHERE target_user_id = ?',
-                (user_id,),
-            ).fetchone()[0]
-            rows = conn.execute(
-                '''
-                SELECT id, actor_user_id, target_user_id, action, entity_type, entity_id, detail_json, created_at
-                FROM operation_logs
-                WHERE target_user_id = ?
-                ORDER BY created_at DESC, id DESC
-                LIMIT ? OFFSET ?
-                ''',
-                (user_id, page_size, offset),
-            ).fetchall()
-        return self.write_json({
-            'logs': [public_operation_log(row) for row in rows],
-            'total': total,
-            'page': page,
-            'pageSize': page_size,
-            'user': public_user(user),
-        })
-
-    def handle_list_feedback(self):
-        user = self.require_user()
-        if not user:
-            return
-        with get_db() as conn:
-            feedback_limit = get_feedback_limit(conn)
-            rows = conn.execute(
-                '''
-                SELECT id, user_id, content, admin_reply, replied_by, status, created_at, updated_at
-                FROM feedback
-                WHERE user_id = ?
-                ORDER BY created_at DESC, id DESC
-                ''',
-                (user['id'],),
-            ).fetchall()
-        return self.write_json({
-            'feedback': [public_feedback(row) for row in rows],
-            'feedbackLimitPerUser': feedback_limit,
-        })
-
-    def handle_create_feedback(self):
-        user = self.require_user()
-        if not user:
-            return
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        try:
-            verified = verify_turnstile(str(payload.get('turnstileToken') or ''), 'feedback')
-        except TurnstileUnavailable:
-            return self.write_json({'error': 'turnstile unavailable', 'message': '人机验证暂不可用。'}, status=HTTPStatus.SERVICE_UNAVAILABLE)
-        if not verified:
-            return self.write_json({'error': 'turnstile failed', 'message': '请完成人机验证后重试。'}, status=HTTPStatus.BAD_REQUEST)
-        content = str(payload.get('content', '')).strip()
-        if not content:
-            return self.write_json({'error': 'content is required', 'message': '反馈内容不能为空。'}, status=HTTPStatus.BAD_REQUEST)
-        if len(content) > 1000:
-            return self.write_json({'error': 'content is too long', 'message': '反馈内容不能超过 1000 个字符。'}, status=HTTPStatus.BAD_REQUEST)
-        now = now_iso()
-        with get_db() as conn:
-            feedback_limit = get_feedback_limit(conn)
-            feedback_count = conn.execute(
-                "SELECT COUNT(*) FROM feedback WHERE user_id = ? AND status != 'replied'",
-                (user['id'],),
-            ).fetchone()[0]
-            if int(feedback_count) >= feedback_limit:
-                return self.write_json(
-                    {
-                        'error': 'feedback limit reached',
-                        'message': f'每个用户未回复的反馈不能超过 {feedback_limit} 条，请等待管理员回复或删除旧反馈。',
-                    },
-                    status=HTTPStatus.CONFLICT,
-                )
-            if isinstance(conn, D1GatewayConnection):
-                feedback_id = secrets.randbelow(2**62 - 1) + 1
-                results = conn.batch([
-                    {
-                        'sql': '''INSERT INTO feedback
-                            (id, user_id, content, admin_reply, replied_by, status, created_at, updated_at)
-                            SELECT ?, ?, ?, '', NULL, 'pending', ?, ?
-                            WHERE (SELECT COUNT(*) FROM feedback
-                                   WHERE user_id = ? AND status != 'replied') < ?''',
-                        'params': [feedback_id, user['id'], content, now, now, user['id'], feedback_limit],
-                    },
-                    self.operation_log_statement(
-                        int(user['id']), int(user['id']), 'feedback.create', 'feedback',
-                        str(feedback_id), {'content': content},
-                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ? AND user_id = ?)',
-                        where_params=(feedback_id, user['id']), created_at=now,
-                    ),
-                ])
-                if results[0].rowcount != 1:
-                    return self.write_json(
-                        {'error': 'feedback limit reached', 'message': f'每个用户未回复的反馈不能超过 {feedback_limit} 条，请等待管理员回复或删除旧反馈。'},
-                        status=HTTPStatus.CONFLICT,
-                    )
-            else:
-                cursor = conn.execute(
-                    '''
-                    INSERT INTO feedback (user_id, content, admin_reply, replied_by, status, created_at, updated_at)
-                    VALUES (?, ?, '', NULL, 'pending', ?, ?)
-                    ''',
-                    (user['id'], content, now, now),
-                )
-                feedback_id = cursor.lastrowid
-                self.log_operation(
-                    conn, int(user['id']), int(user['id']), 'feedback.create',
-                    'feedback', str(feedback_id), {'content': content},
-                )
-                conn.commit()
-            row = conn.execute(
-                '''
-                SELECT id, user_id, content, admin_reply, replied_by, status, created_at, updated_at
-                FROM feedback
-                WHERE id = ?
-                ''',
-                (feedback_id,),
-            ).fetchone()
-        return self.write_json({'ok': True, 'feedback': public_feedback(row)}, status=HTTPStatus.CREATED)
-
-    def handle_delete_feedback(self, feedback_id_text: str):
-        user = self.require_user()
-        if not user:
-            return
-        try:
-            feedback_id = int(feedback_id_text)
-        except ValueError:
-            return self.write_json({'error': 'invalid feedback id'}, status=HTTPStatus.BAD_REQUEST)
-
-        with get_db() as conn:
-            row = conn.execute(
-                'SELECT id, user_id, content, admin_reply FROM feedback WHERE id = ? AND user_id = ?',
-                (feedback_id, user['id']),
-            ).fetchone()
-            if not row:
-                return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
-            detail = {'content': row['content'], 'hadReply': bool(row['admin_reply'])}
-            if isinstance(conn, D1GatewayConnection):
-                results = conn.batch([
-                    self.operation_log_statement(
-                        int(user['id']), int(user['id']), 'feedback.delete', 'feedback',
-                        str(feedback_id), detail,
-                        where_sql='EXISTS (SELECT 1 FROM feedback WHERE id = ? AND user_id = ?)',
-                        where_params=(feedback_id, user['id']),
-                    ),
-                    {'sql': 'DELETE FROM feedback WHERE id = ? AND user_id = ?',
-                     'params': [feedback_id, user['id']]},
-                ])
-                if results[-1].rowcount != 1:
-                    return self.write_json({'error': 'feedback not found'}, status=HTTPStatus.NOT_FOUND)
-            else:
-                conn.execute('DELETE FROM feedback WHERE id = ? AND user_id = ?', (feedback_id, user['id']))
-                self.log_operation(
-                    conn, int(user['id']), int(user['id']), 'feedback.delete',
-                    'feedback', str(feedback_id), detail,
-                )
-                conn.commit()
-        return self.write_json({'ok': True, 'id': feedback_id})
 
     def handle_ai_chat(self):
         user = self.require_user()
@@ -6154,11 +5179,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
             now = now_iso()
             if is_d1:
                 conn.batch([
-                    {'sql': '''INSERT INTO operation_logs
-                        (actor_user_id, target_user_id, action, entity_type, entity_id, detail_json, created_at)
-                        SELECT ?, ?, ?, ?, ?, ?, ?
-                        WHERE EXISTS (SELECT 1 FROM habits WHERE id = ? AND user_id = ? AND archived = 0)''',
-                     'params': [int(user['id']), int(user['id']), 'habit.delete', 'habit', habit_id, '{}', now, habit_id, user['id']]},
                     {'sql': 'UPDATE habits SET archived = 1, active = 0, updated_at = ? WHERE id = ? AND user_id = ? AND archived = 0', 'params': [now, habit_id, user['id']]},
                     {'sql': 'DELETE FROM schedule_items WHERE user_id = ? AND habit_id = ? AND completed = 0', 'params': [user['id'], habit_id]},
                     {'sql': 'DELETE FROM habit_instance_exclusions WHERE user_id = ? AND habit_id = ?', 'params': [user['id'], habit_id]},
@@ -6636,13 +5656,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
             if is_d1:
                 results = conn.batch([
                     {'sql': update_sql, 'params': list(update_params)},
-                    {'sql': '''INSERT INTO operation_logs
-                        (actor_user_id, target_user_id, action, entity_type, entity_id, detail_json, created_at)
-                        SELECT ?, ?, ?, ?, ?, ?, ?
-                        WHERE EXISTS (SELECT 1 FROM schedule_items WHERE id = ? AND user_id = ? AND updated_at = ?)''',
-                     'params': [int(user['id']), int(user['id']), action, 'schedule_item', item_id,
-                                json.dumps(detail, ensure_ascii=False), updated_at,
-                                item_id, user['id'], updated_at]},
                 ])
                 if not results or results[0].rowcount == 0:
                     return self.write_json(
@@ -6689,13 +5702,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 )
                 statements.append({'sql': exclusion[0], 'params': list(exclusion[1])})
             detail = {'taskId': existing['task_id'], 'habitId': existing['habit_id'], 'date': existing['schedule_date'], 'slotLabel': existing['slot_label']}
-            log_statement = {'sql': '''INSERT INTO operation_logs
-                (actor_user_id, target_user_id, action, entity_type, entity_id, detail_json, created_at)
-                SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
-                    SELECT 1 FROM schedule_items WHERE id = ? AND user_id = ?
-                )''', 'params': [int(user['id']), int(user['id']), 'schedule_item.delete', 'schedule_item', item_id, json.dumps(detail, ensure_ascii=False), now_iso(), item_id, user['id']]}
-            if is_d1:
-                statements.append(log_statement)
             statements.append({'sql': 'DELETE FROM schedule_items WHERE id = ? AND user_id = ?', 'params': [item_id, user['id']]})
             if not existing['habit_id'] and existing['task_pool'] == 'schedule':
                 statements.append({'sql': '''DELETE FROM tasks WHERE id = ? AND user_id = ?
@@ -6713,94 +5719,6 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 conn.commit()
         return self.write_json({'ok': True})
 
-    def handle_auth_register(self):
-        if not LEGACY_AUTH_ENABLED:
-            return self.write_json(
-                {'error': 'local registration is disabled', 'loginUrl': '/auth/login'},
-                status=HTTPStatus.GONE,
-            )
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        name = str(payload.get('name', '')).strip()
-        nickname = str(payload.get('nickname', '')).strip()
-        password = str(payload.get('password', ''))
-        if not name or not nickname or not password:
-            return self.write_json(
-                {'error': 'name, nickname and password are required'},
-                status=HTTPStatus.BAD_REQUEST,
-            )
-        if len(name) > 64 or len(nickname) > 32:
-            return self.write_json(
-                {'error': 'name or nickname is too long'}, status=HTTPStatus.BAD_REQUEST,
-            )
-        if len(password) < 6:
-            return self.write_json(
-                {'error': 'password must be at least 6 characters'},
-                status=HTTPStatus.BAD_REQUEST,
-            )
-        created_at = now_iso()
-        with get_db() as conn:
-            if isinstance(conn, D1GatewayConnection):
-                user_id = secrets.randbelow(2**62 - 1) + 1
-                results = conn.batch([
-                    {
-                        'sql': '''INSERT INTO users
-                            (id, name, nickname, password_hash, role, created_at)
-                            SELECT ?, ?, ?, ?, 'student', ?
-                            WHERE NOT EXISTS (SELECT 1 FROM users WHERE nickname = ? COLLATE NOCASE)''',
-                        'params': [user_id, name, nickname, hash_password(password),
-                                   created_at, nickname],
-                    },
-                    self.operation_log_statement(
-                        user_id, user_id, 'auth.register', 'user', str(user_id),
-                        {'nickname': nickname},
-                        where_sql='EXISTS (SELECT 1 FROM users WHERE id = ?)',
-                        where_params=(user_id,), created_at=created_at,
-                    ),
-                ])
-                if results[0].rowcount != 1:
-                    return self.write_json(
-                        {'error': 'nickname already exists'}, status=HTTPStatus.CONFLICT,
-                    )
-            else:
-                try:
-                    cursor = conn.execute(
-                        '''INSERT INTO users (name, nickname, password_hash, role, created_at)
-                           VALUES (?, ?, ?, 'student', ?)''',
-                        (name, nickname, hash_password(password), created_at),
-                    )
-                    user_id = cursor.lastrowid
-                    self.log_operation(conn, user_id, user_id, 'auth.register',
-                                       'user', str(user_id), {'nickname': nickname})
-                    conn.commit()
-                except sqlite3.IntegrityError:
-                    return self.write_json(
-                        {'error': 'nickname already exists'}, status=HTTPStatus.CONFLICT,
-                    )
-            user = conn.execute(
-                '''SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color
-                   FROM users WHERE id = ?''', (user_id,),
-            ).fetchone()
-        return self.issue_session_response(user)
-
-    def handle_auth_login(self):
-        if not LEGACY_AUTH_ENABLED:
-            return self.write_json(
-                {'error': 'local password login is disabled', 'loginUrl': '/auth/login'},
-                status=HTTPStatus.GONE,
-            )
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        nickname = str(payload.get('nickname', '')).strip()
-        password = str(payload.get('password', ''))
-        with get_db() as conn:
-            user = conn.execute('SELECT * FROM users WHERE nickname = ? COLLATE NOCASE', (nickname,)).fetchone()
-            if not user or not verify_password(password, user['password_hash']):
-                return self.write_json({'error': 'invalid nickname or password'}, status=HTTPStatus.UNAUTHORIZED)
-        return self.issue_session_response(user, login_detail={'nickname': user['nickname']})
-
     def handle_auth_me(self):
         user = self.current_user()
         if not user:
@@ -6811,335 +5729,21 @@ class TodoHandler(SimpleHTTPRequestHandler):
 
     def handle_auth_logout(self):
         user = self.current_user()
-        if user and not self._auth_via_legacy_bearer:
+        if user:
             csrf = self.headers.get('X-CSRF-Token', '')
             if not csrf or not hmac.compare_digest(csrf, str(user['csrf_token'])):
                 return self.write_json(
                     {'error': 'csrf validation failed'}, status=HTTPStatus.FORBIDDEN
                 )
         raw_token = self.request_cookie(SESSION_COOKIE_NAME)
-        auth = self.headers.get('Authorization', '')
-        legacy_bearer = LEGACY_AUTH_ENABLED and auth.lower().startswith('bearer ')
-        if not raw_token and legacy_bearer:
-            raw_token = auth.split(' ', 1)[1].strip()
         if raw_token:
-            stored_token = raw_token if legacy_bearer else self.token_digest(raw_token)
+            stored_token = self.token_digest(raw_token)
             with get_db() as conn:
                 conn.execute('DELETE FROM sessions WHERE token = ?', (stored_token,))
                 conn.commit()
         return self.write_json(
             {'ok': True},
             headers=[('Set-Cookie', self.cookie_header(SESSION_COOKIE_NAME, '', 0))],
-        )
-
-    def handle_auth_update_avatar(self):
-        user = self.require_user()
-        if not user:
-            return
-        return self.write_json(
-            {
-                'error': 'avatar editing moved to NetHub Accounts',
-                'accountUrl': ACCOUNTS_ISSUER + '/account',
-            },
-            status=HTTPStatus.GONE,
-        )
-        # Retained temporarily for rollback of the central-avatar rollout.
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        filename = str(payload.get('filename', '')).strip()
-        content_type = str(payload.get('contentType', '')).strip().lower()
-        data = str(payload.get('data', '')).strip()
-        if not filename or not content_type or not data:
-            return self.write_json({'error': 'filename, contentType and data are required'}, status=HTTPStatus.BAD_REQUEST)
-        if content_type not in AVATAR_CONTENT_TYPES:
-            return self.write_json({'error': 'avatar must be a PNG, JPEG or WebP image'}, status=HTTPStatus.BAD_REQUEST)
-        ext = filename.rpartition('.')[2].lower()
-        if ext not in AVATAR_EXTENSIONS:
-            return self.write_json({'error': 'avatar filename must end with png, jpg, jpeg or webp'}, status=HTTPStatus.BAD_REQUEST)
-        if content_type == 'image/png' and ext != 'png':
-            return self.write_json({'error': 'avatar extension does not match content type'}, status=HTTPStatus.BAD_REQUEST)
-        if content_type == 'image/jpeg' and ext not in {'jpg', 'jpeg'}:
-            return self.write_json({'error': 'avatar extension does not match content type'}, status=HTTPStatus.BAD_REQUEST)
-        if content_type == 'image/webp' and ext != 'webp':
-            return self.write_json({'error': 'avatar extension does not match content type'}, status=HTTPStatus.BAD_REQUEST)
-        if data.startswith('data:') and ',' in data:
-            data = data.split(',', 1)[1]
-        try:
-            raw = base64.b64decode(data, validate=True)
-        except (binascii.Error, ValueError):
-            return self.write_json({'error': 'avatar data must be valid base64'}, status=HTTPStatus.BAD_REQUEST)
-        if not raw:
-            return self.write_json({'error': 'avatar data is empty'}, status=HTTPStatus.BAD_REQUEST)
-        if len(raw) > MAX_AVATAR_BYTES:
-            return self.write_json({'error': 'avatar must be at most 64KB'}, status=HTTPStatus.BAD_REQUEST)
-        if avatar_magic_type(raw) != content_type:
-            return self.write_json({'error': 'avatar content does not match image type'}, status=HTTPStatus.BAD_REQUEST)
-
-        stored_ext = AVATAR_CONTENT_TYPES[content_type]
-        new_filename = f'user-{user["id"]}-{secrets.token_urlsafe(12)}.{stored_ext}'
-        target_dir = avatar_dir()
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target_path = target_dir / new_filename
-        old_avatar = row_value(user, 'avatar_file', '')
-        updated_at = now_iso()
-        try:
-            target_path.write_bytes(raw)
-            with get_db() as conn:
-                current = conn.execute(
-                    'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                    (user['id'],),
-                ).fetchone()
-                if not current:
-                    cleanup_avatar_file(new_filename)
-                    return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-                old_avatar = current['avatar_file']
-                conn.execute(
-                    'UPDATE users SET avatar_file = ?, avatar_updated_at = ? WHERE id = ?',
-                    (new_filename, updated_at, user['id']),
-                )
-                self.log_operation(
-                    conn,
-                    int(user['id']),
-                    int(user['id']),
-                    'user.avatar.update',
-                    'user',
-                    str(user['id']),
-                    {'filename': new_filename},
-                )
-                conn.commit()
-                updated = conn.execute(
-                    'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                    (user['id'],),
-                ).fetchone()
-        except OSError:
-            cleanup_avatar_file(new_filename)
-            return self.write_json({'error': 'avatar could not be saved'}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
-        cleanup_avatar_file(old_avatar)
-        return self.write_json({'ok': True, 'user': public_user(updated)})
-
-    def handle_auth_delete_avatar(self):
-        user = self.require_user()
-        if not user:
-            return
-        return self.write_json(
-            {
-                'error': 'avatar editing moved to NetHub Accounts',
-                'accountUrl': ACCOUNTS_ISSUER + '/account',
-            },
-            status=HTTPStatus.GONE,
-        )
-        # Retained temporarily for rollback of the central-avatar rollout.
-        old_avatar = ''
-        with get_db() as conn:
-            current = conn.execute(
-                'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-            if not current:
-                return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-            old_avatar = current['avatar_file']
-            conn.execute(
-                "UPDATE users SET avatar_file = '', avatar_updated_at = '' WHERE id = ?",
-                (user['id'],),
-            )
-            self.log_operation(
-                conn,
-                int(user['id']),
-                int(user['id']),
-                'user.avatar.delete',
-                'user',
-                str(user['id']),
-                {'filename': old_avatar},
-            )
-            conn.commit()
-            updated = conn.execute(
-                'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-        cleanup_avatar_file(old_avatar)
-        return self.write_json({'ok': True, 'user': public_user(updated)})
-
-    def handle_auth_update_avatar_color(self):
-        user = self.require_user()
-        if not user:
-            return
-        return self.write_json(
-            {
-                'error': 'avatar editing moved to NetHub Accounts',
-                'accountUrl': ACCOUNTS_ISSUER + '/account',
-            },
-            status=HTTPStatus.GONE,
-        )
-        # Retained temporarily for rollback of the central-avatar rollout.
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        raw_color = str(payload.get('color', '')).strip().lower()
-        if not is_valid_avatar_color(raw_color):
-            return self.write_json({'error': 'avatar color is not allowed'}, status=HTTPStatus.BAD_REQUEST)
-        color = raw_color
-        with get_db() as conn:
-            current = conn.execute(
-                'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-            if not current:
-                return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-            if normalize_avatar_color(current['avatar_color']) != color:
-                conn.execute('UPDATE users SET avatar_color = ? WHERE id = ?', (color, user['id']))
-                self.log_operation(
-                    conn,
-                    int(user['id']),
-                    int(user['id']),
-                    'user.avatar_color.update',
-                    'user',
-                    str(user['id']),
-                    {'color': color},
-                )
-                conn.commit()
-            updated = conn.execute(
-                'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-        return self.write_json({'ok': True, 'user': public_user(updated)})
-
-    def handle_auth_update_nickname(self):
-        user = self.require_user()
-        if not user:
-            return
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        nickname = str(payload.get('nickname', '')).strip()
-        if not nickname:
-            return self.write_json({'error': 'nickname is required', 'message': '昵称不能为空。'}, status=HTTPStatus.BAD_REQUEST)
-        if len(nickname) > 32:
-            return self.write_json({'error': 'nickname is too long', 'message': '昵称不能超过 32 个字符。'}, status=HTTPStatus.BAD_REQUEST)
-
-        with get_db() as conn:
-            existing = conn.execute(
-                'SELECT id FROM users WHERE nickname = ? COLLATE NOCASE AND id != ?',
-                (nickname, user['id']),
-            ).fetchone()
-            if existing:
-                return self.write_json({'error': 'nickname already exists', 'message': '这个昵称已被使用。'}, status=HTTPStatus.CONFLICT)
-            current = conn.execute(
-                'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-            if not current:
-                return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-            if current['nickname'] == nickname:
-                return self.write_json({'ok': True, 'user': public_user(current)})
-            detail = {'oldNickname': current['nickname'], 'newNickname': nickname}
-            if isinstance(conn, D1GatewayConnection):
-                results = conn.batch([
-                    {'sql': '''UPDATE users SET nickname = ? WHERE id = ? AND nickname = ?
-                        AND NOT EXISTS (SELECT 1 FROM users WHERE nickname = ? COLLATE NOCASE AND id != ?)''',
-                     'params': [nickname, user['id'], current['nickname'], nickname, user['id']]},
-                    self.operation_log_statement(int(user['id']), int(user['id']),
-                        'user.nickname.update', 'user', str(user['id']), detail,
-                        where_sql='EXISTS (SELECT 1 FROM users WHERE id = ? AND nickname = ?)',
-                        where_params=(user['id'], nickname)),
-                ])
-                if results[0].rowcount != 1:
-                    return self.write_json({'error': 'nickname conflict', 'message': '昵称已被使用或账号已更改。'}, status=HTTPStatus.CONFLICT)
-            else:
-                try:
-                    conn.execute('UPDATE users SET nickname = ? WHERE id = ?', (nickname, user['id']))
-                except sqlite3.IntegrityError:
-                    return self.write_json({'error': 'nickname already exists', 'message': '这个昵称已被使用。'}, status=HTTPStatus.CONFLICT)
-                self.log_operation(conn, int(user['id']), int(user['id']),
-                    'user.nickname.update', 'user', str(user['id']), detail)
-                conn.commit()
-            updated = conn.execute(
-                'SELECT id, name, nickname, role, avatar_file, avatar_updated_at, avatar_color FROM users WHERE id = ?',
-                (user['id'],),
-            ).fetchone()
-        return self.write_json({'ok': True, 'user': public_user(updated)})
-
-    def handle_auth_update_password(self):
-        if not LEGACY_AUTH_ENABLED:
-            return self.write_json(
-                {'error': 'passwords are managed by NetHub Accounts'}, status=HTTPStatus.GONE
-            )
-        user = self.require_user()
-        if not user:
-            return
-        payload = self.read_json_body()
-        if payload is None:
-            return
-        current_password = str(payload.get('currentPassword', ''))
-        new_password = str(payload.get('newPassword', ''))
-        if not current_password or not new_password:
-            return self.write_json({'error': 'passwords are required', 'message': '请填写原密码和新密码。'}, status=HTTPStatus.BAD_REQUEST)
-        if len(new_password) < 6:
-            return self.write_json({'error': 'password must be at least 6 characters', 'message': '新密码至少需要 6 位。'}, status=HTTPStatus.BAD_REQUEST)
-
-        with get_db() as conn:
-            current = conn.execute('SELECT * FROM users WHERE id = ?', (user['id'],)).fetchone()
-            if not current:
-                return self.write_json({'error': 'user not found'}, status=HTTPStatus.NOT_FOUND)
-            if not verify_password(current_password, current['password_hash']):
-                return self.write_json({'error': 'current password is incorrect', 'message': '原密码不正确。'}, status=HTTPStatus.UNAUTHORIZED)
-            new_hash = hash_password(new_password)
-            detail = {'nickname': current['nickname']}
-            if isinstance(conn, D1GatewayConnection):
-                results = conn.batch([
-                    {'sql': 'UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?',
-                     'params': [new_hash, user['id'], current['password_hash']]},
-                    self.operation_log_statement(int(user['id']), int(user['id']),
-                        'user.password.update', 'user', str(user['id']), detail,
-                        where_sql='EXISTS (SELECT 1 FROM users WHERE id = ? AND password_hash = ?)',
-                        where_params=(user['id'], new_hash)),
-                ])
-                if results[0].rowcount != 1:
-                    return self.write_json({'error': 'user was modified concurrently'}, status=HTTPStatus.CONFLICT)
-            else:
-                conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (new_hash, user['id']))
-                self.log_operation(conn, int(user['id']), int(user['id']),
-                    'user.password.update', 'user', str(user['id']), detail)
-                conn.commit()
-        return self.write_json({'ok': True})
-
-    def issue_session_response(self, user, *, login_detail: dict | None = None):
-        token = secrets.token_urlsafe(32)
-        expires_at = int(time.time()) + SESSION_TTL_SECONDS
-        csrf_token = secrets.token_urlsafe(32)
-        with get_db() as conn:
-            created_at = now_iso()
-            session_sql = '''
-                INSERT INTO sessions
-                (token, user_id, auth_sub, sid, csrf_token, expires_at, created_at)
-                VALUES (?, ?, ?, '', ?, ?, ?)
-            '''
-            session_params = (
-                token if LEGACY_AUTH_ENABLED else self.token_digest(token), user['id'],
-                row_value(user, 'auth_sub', '') or '', csrf_token, expires_at, created_at,
-            )
-            if isinstance(conn, D1GatewayConnection) and login_detail is not None:
-                conn.batch([
-                    {'sql': session_sql, 'params': list(session_params)},
-                    self.operation_log_statement(
-                        int(user['id']), int(user['id']), 'auth.login', 'user',
-                        str(user['id']), login_detail, created_at=created_at,
-                    ),
-                ])
-            else:
-                conn.execute(session_sql, session_params)
-                if login_detail is not None:
-                    self.log_operation(conn, int(user['id']), int(user['id']),
-                        'auth.login', 'user', str(user['id']), login_detail)
-                conn.commit()
-        payload = {'user': public_user(user), 'csrfToken': csrf_token}
-        if LEGACY_AUTH_ENABLED:
-            payload['token'] = token
-        return self.write_json(
-            payload,
-            headers=[
-                ('Set-Cookie', self.cookie_header(SESSION_COOKIE_NAME, token, SESSION_TTL_SECONDS))
-            ],
         )
 
     def read_json_body(self):
@@ -7156,6 +5760,7 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 {'error': 'request body too large', 'maxBytes': MAX_JSON_BODY_BYTES},
                 status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
             )
+        self._body_read = True
         raw = self.rfile.read(length) if length > 0 else b''
         try:
             payload = json.loads(raw.decode('utf-8') or '{}')
@@ -7167,7 +5772,15 @@ class TodoHandler(SimpleHTTPRequestHandler):
             return None
         return payload
 
+    def handle_one_request(self):
+        self._body_read = False
+        self._analytics_user_sub = ''
+        self._audit_action = ''
+        return super().handle_one_request()
+
     def end_headers(self):
+        if getattr(self,'_audit_action',''):
+            self.send_header('X-Nethub-Operation', self._audit_action)
         sub = getattr(self, '_analytics_user_sub', '')
         if not sub:
             raw_token = self.request_cookie(SESSION_COOKIE_NAME)
@@ -7175,12 +5788,12 @@ class TodoHandler(SimpleHTTPRequestHandler):
                 try:
                     with get_db() as conn:
                         row = conn.execute(
-                            '''SELECT sessions.auth_sub FROM sessions JOIN users
+                            '''SELECT sessions.sub FROM sessions JOIN users
                                ON users.id=sessions.user_id WHERE sessions.token=?
-                               AND sessions.expires_at>? AND users.is_active=1''',
+                               AND sessions.expires_at>?''',
                             (self.token_digest(raw_token), int(time.time())),
                         ).fetchone()
-                    sub = str(row['auth_sub'] or '') if row else ''
+                    sub = str(row['sub'] or '') if row else ''
                 except Exception:
                     # Analytics must never prevent a normal application response.
                     sub = ''
@@ -7206,6 +5819,16 @@ class TodoHandler(SimpleHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
+        # Early rejections can leave an unread POST body. On Windows, closing
+        # such a socket can reset the connection before the client sees the 4xx.
+        if status >= 400 and self.close_connection and not self._body_read:
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if 0 < size <= 65536:
+                    self.connection.settimeout(0.1)
+                    self.rfile.read1(size)
+            except (ValueError, OSError):
+                pass
 
     def write_auth_error(
         self,

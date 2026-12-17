@@ -94,7 +94,6 @@ TODO_OIDC_CLIENT_ID=todo
 TODO_OIDC_CLIENT_SECRET=replace-with-registered-client-secret
 TODO_OIDC_REDIRECT_URI=https://todolist.nethub.wiki/auth/callback
 TODO_SESSION_COOKIE_SECURE=true
-TODO_LEGACY_AUTH_ENABLED=false
 DEEPSEEK_API_KEY=your-deepseek-api-key
 DEEPSEEK_MODEL=deepseek-v4-flash
 DEEPSEEK_TIMEOUT_SECONDS=20
@@ -242,15 +241,7 @@ Cookie: todo_session=<opaque-token>
 X-CSRF-Token: <csrf-token>
 ```
 
-Before the production hard cutover, import legacy accounts into Accounts, export the mapping, take an offline TodoList database backup, and run:
-
-```bash
-conda run -n todo-list python scripts/apply_accounts_mapping.py \
-  --database data/todo-list.db \
-  --mapping /secure/path/accounts-mapping.json
-```
-
-The mapping must cover every local user. The transaction preserves local IDs, roles, and business data, archives old passwords, clears old sessions, and is safe to repeat with the same mapping.
+Use a new SQLite database. Local members are linked by sub. Accounts supplies the username and approved nickname during sign-in and status checks.
 
 ## Data description
 

@@ -8,7 +8,6 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest import mock
 
 import server
 
@@ -22,7 +21,6 @@ class ResourceLimitTests(unittest.TestCase):
         server.WEB_DIR = self.root / 'web'
         server.DATA_DIR = self.root / 'data'
         server.WEB_DIR.mkdir(parents=True)
-        server.avatar_dir().mkdir(parents=True)
         self.httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.TodoHandler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -85,22 +83,6 @@ class ResourceLimitTests(unittest.TestCase):
         self.assertEqual(handler.wfile.getvalue(), content)
         self.assertGreaterEqual(len(reader.read_sizes), 4)
 
-    def test_avatar_get_is_streamed_and_head_has_no_body(self):
-        content = b'RIFF' + b'x' * 4096
-        avatar = server.avatar_dir() / 'user.webp'
-        avatar.write_bytes(content)
-
-        with mock.patch.object(Path, 'read_bytes', side_effect=AssertionError('not streamed')):
-            status, headers, body = self.request('GET', '/uploads/avatars/user.webp')
-            head_status, head_headers, head_body = self.request(
-                'HEAD', '/uploads/avatars/user.webp'
-            )
-
-        self.assertEqual(status, 200)
-        self.assertEqual(body, content)
-        self.assertEqual(head_status, 200)
-        self.assertEqual(head_body, b'')
-        self.assertEqual(headers['Content-Length'], head_headers['Content-Length'])
 
     def test_binary_static_file_is_not_gzipped(self):
         content = b'\x89PNG\r\n\x1a\n' + (b'x' * 4096)
