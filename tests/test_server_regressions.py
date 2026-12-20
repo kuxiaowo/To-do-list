@@ -140,6 +140,20 @@ class ServerRegressionTests(unittest.TestCase):
             db.commit()
         return token, server.public_user(row)
 
+    def test_admin_page_routes_require_admin(self):
+        token, user = self.register_user()
+        for path in server.ADMIN_PAGES:
+            self.assertEqual(self.raw_request('GET', path, token=token)[0], 403)
+        with server.get_db() as db:
+            db.execute("UPDATE users SET role='admin' WHERE id=?", (user['id'],))
+            db.commit()
+        for path in server.ADMIN_PAGES:
+            status, _, body = self.raw_request('GET', path, token=token)
+            self.assertEqual(status, 200)
+            self.assertIn(b'admin-shell', body)
+            self.assertEqual(self.raw_request('HEAD', path, token=token)[0], 200)
+        self.assertEqual(self.raw_request('GET', '/admin/unknown', token=token)[0], 404)
+
     def test_static_files_are_served_from_web_directory(self):
         status, headers, body = self.raw_request('GET', '/')
         self.assertEqual(status, 200)
@@ -2356,6 +2370,14 @@ class ServerRegressionTests(unittest.TestCase):
         self.assertIn('paginatedAdminUsers()', app_js)
         self.assertIn('.admin-user-avatar', style_css)
         self.assertIn('border-radius: 50%;', style_css)
+
+    def test_admin_chart_labels_and_tooltips_share_a_defined_formatter(self):
+        html = INDEX_HTML_PATH.read_text(encoding='utf-8')
+        js = APP_JS_PATH.read_text(encoding='utf-8')
+        self.assertIn('formatTrafficDate(dateKey, detailed = false) {', js)
+        self.assertEqual(html.count('formatTrafficDate(item.date)'), 2)
+        for point in ('adminAiUsageHoverPoint', 'adminInstallerDownloadsHoverPoint'):
+            self.assertIn(f'formatTrafficDate({point}.date, true)', html)
 
     def test_admin_ai_usage_frontend_scaffold(self):
         index_html = INDEX_HTML_PATH.read_text(encoding='utf-8')

@@ -6,6 +6,14 @@ const SCHEDULE_CONFIG_API = '/api/schedule-config';
 const SCHEDULE_TEMPLATE_API = '/api/schedule-template';
 const SCHEDULE_DAY_SLOTS_API = '/api/schedule-day-slots';
 const HABITS_API = '/api/habits';
+const ADMIN_ROUTES = new Map([
+  ['/admin', 'users'],
+  ['/admin/feedback', 'feedback'],
+  ['/admin/timeline', 'timeline'],
+  ['/admin/tokens', 'aiUsage'],
+  ['/admin/downloads', 'installerDownloads']
+]);
+const adminSection = ADMIN_ROUTES.get(window.location.pathname.replace(/\/+$/, ''));
 const ADMIN_API = '/api/admin';
 const FEEDBACK_API = '/api/feedback';
 const AI_CHAT_STREAM_API = '/api/ai/chat-stream';
@@ -288,8 +296,9 @@ createApp({
       manageBacTasks: [],
       manageBacSelectedIds: [],
       manageBacLastMeta: null,
-      adminMode: false,
-      adminSection: 'users',
+      adminMode: Boolean(adminSection),
+      adminSearch: '',
+      adminSection: adminSection || 'users',
       adminUsers: [],
       adminUsersPage: 1,
       adminUsersPageSize: 10,
@@ -464,9 +473,16 @@ createApp({
         label: `${user.name}（${user.nickname}）`
       }));
     },
+    filteredAdminUsers() {
+      const query = this.adminSearch.trim().toLowerCase();
+      if (!query) return this.adminUsers;
+      return this.adminUsers.filter(user =>
+        [user.name, user.nickname, user.id].some(value => String(value).toLowerCase().includes(query))
+      );
+    },
     paginatedAdminUsers() {
       const start = (this.adminUsersPage - 1) * this.adminUsersPageSize;
-      return this.adminUsers.slice(start, start + this.adminUsersPageSize);
+      return this.filteredAdminUsers.slice(start, start + this.adminUsersPageSize);
     },
     aiUsageMetricCards() {
       return [
@@ -951,6 +967,11 @@ createApp({
     this.setDdlCalendarMonth(this.currentViewDateKey);
     document.addEventListener('click', this.closeAccountMenu);
     await this.loadCurrentUser();
+    if (this.adminMode) {
+      if (!this.isAdmin) return window.location.replace('/');
+      document.title = document.querySelector('.admin-nav-button.active').textContent.trim() + ' · To-Do List';
+      return this.loadAdminPage();
+    }
     if (this.currentUser) {
       window.sessionStorage.removeItem('todo-sso-probe');
       window.localStorage.removeItem('todo-sso-suppressed-until');
@@ -2273,39 +2294,32 @@ createApp({
         ElementPlus.ElMessage.error(`科目模板保存失败：${error.message}`);
       }
     },
-    async openAdminMode(section = 'users') {
-      if (!this.isAdmin) {
-        ElementPlus.ElMessage.warning('只有管理员可以进入后台。');
-        return;
+    async loadAdminPage() {
+      switch (this.adminSection) {
+        case 'feedback': return this.loadAdminFeedback(1);
+        case 'aiUsage': return this.loadAdminAiUsage();
+        case 'installerDownloads': return this.loadAdminInstallerDownloads();
+        case 'timeline':
+          await this.loadSubjectTemplate();
+          await this.loadAdminUsers();
+          if (this.adminUsers.length) {
+            this.adminSelectedUserId = String(this.adminUsers[0].id);
+            await this.loadAdminTimeline();
+          }
+          return;
+        default: return this.loadAdminUsers();
       }
-      this.accountMenuOpen = false;
-      this.adminMode = true;
-      this.adminSection = section;
-      await this.loadAdminUsers();
-      if (!this.adminSelectedUserId && this.adminUsers.length) {
-        this.adminSelectedUserId = String(this.adminUsers[0].id);
+    },
+    formatTrafficDate(dateKey, detailed = false) {
+      if (!dateKey) return '';
+      if (!dateKey.includes('T')) {
+        const [, month, day] = dateKey.split('-');
+        return detailed ? dateKey : Number(month) + '/' + Number(day);
       }
-      if (this.adminSection === 'timeline') await this.loadAdminTimeline();
-      if (this.adminSection === 'feedback') await this.loadAdminFeedback(1);
-      if (this.adminSection === 'aiUsage') await this.loadAdminAiUsage();
-      if (this.adminSection === 'installerDownloads') await this.loadAdminInstallerDownloads();
-    },
-    async exitAdminMode() {
-      this.adminMode = false;
-      this.adminTimelineLoadedUserId = '';
-      await this.loadScheduleConfig();
-      await this.loadTasks();
-      await this.loadHabits();
-      await this.loadScheduleItems();
-      this.$nextTick(() => this.scrollToDate(this.currentViewDateKey || new Date(), this.activePage, 'instant'));
-    },
-    async switchAdminSection(section) {
-      this.adminSection = section;
-      if (section === 'users') await this.loadAdminUsers();
-      if (section === 'timeline') await this.loadAdminTimeline();
-      if (section === 'feedback') await this.loadAdminFeedback(1);
-      if (section === 'aiUsage') await this.loadAdminAiUsage();
-      if (section === 'installerDownloads') await this.loadAdminInstallerDownloads();
+      const date = new Date(dateKey);
+      if (Number.isNaN(date.getTime())) return dateKey;
+      const hour = this.pad(date.getHours()) + ':00';
+      return detailed ? this.formatDateKey(date) + ' ' + hour : hour;
     },
     async loadAdminUsers() {
       if (!this.isAdmin) return;
