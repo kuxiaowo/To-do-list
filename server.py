@@ -195,6 +195,7 @@ MAX_MANAGEBAC_PASSWORD_LENGTH = 1024
 MANAGEBAC_LOGIN_FAILURE_LIMIT = 5
 MANAGEBAC_LOGIN_FAILURE_WINDOW_MINUTES = 15
 MANAGEBAC_USER_LOCKS = tuple(threading.Lock() for _ in range(32))
+ADMIN_PAGES = {'/admin', '/admin/feedback', '/admin/timeline', '/admin/tokens', '/admin/downloads'}
 STATIC_FILE_PATHS = {'/index.html', '/app.js', '/i18n.js', '/style.css'}
 STATIC_DIRECTORY_PREFIXES = ('/vendor/', '/assets/')
 STATIC_GZIP_EXTENSIONS = {'.html', '.css', '.js', '.mjs', '.json', '.txt', '.svg'}
@@ -2261,7 +2262,8 @@ class TodoHandler(SimpleHTTPRequestHandler):
 
     def handle_static_file(self, send_body: bool = True):
         parsed = urlparse(self.path)
-        normalized, file_path = static_file_path(parsed.path)
+        asset = '/index.html' if parsed.path.rstrip('/') in ADMIN_PAGES else parsed.path
+        normalized, file_path = static_file_path(asset)
         if not file_path or not file_path.is_file():
             self.send_error(HTTPStatus.NOT_FOUND, 'Not found')
             return
@@ -2313,8 +2315,18 @@ class TodoHandler(SimpleHTTPRequestHandler):
         finally:
             file_obj.close()
 
+    def handle_admin_page(self, path: str, *, send_body: bool):
+        user = self.current_user()
+        if not user:
+            return self.redirect_to('/auth/login?' + urlencode({'next': path}))
+        if user['role'] != 'admin':
+            return self.send_error(HTTPStatus.FORBIDDEN, 'Administrator access required')
+        return self.handle_static_file(send_body=send_body)
+
     def do_GET(self):
         path = urlparse(self.path).path
+        if path.rstrip('/') in ADMIN_PAGES:
+            return self.handle_admin_page(path, send_body=True)
         if path == '/auth/login':
             return self.handle_oidc_login()
         if path == '/auth/callback':
@@ -2352,6 +2364,8 @@ class TodoHandler(SimpleHTTPRequestHandler):
 
     def do_HEAD(self):
         path = urlparse(self.path).path
+        if path.rstrip('/') in ADMIN_PAGES:
+            return self.handle_admin_page(path, send_body=False)
         if path == '/api/managebac-helper/installer':
             return self.handle_managebac_installer(send_body=False)
         if not is_allowed_static_path(path):

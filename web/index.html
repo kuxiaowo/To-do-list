@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
+  <base href="/" />
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>To-Do List Timeline</title>
@@ -14,7 +15,7 @@
       document.documentElement.lang = savedLocale === 'en' ? 'en' : 'zh-CN';
     })();
   </script>
-  <link rel="stylesheet" href="./style.css?v=linked-n-1" />
+  <link rel="stylesheet" href="./style.css?v=admin-1" />
   <script src="/__nethub/client.js?v=1" defer></script>
 </head>
 <body>
@@ -225,7 +226,7 @@
                   <div class="account-setting-actions">
                     <el-button text @click="openAccount">管理统一账号</el-button>
                   </div>
-                  <el-button v-if="isAdmin" type="primary" plain @click="openAdminMode('users')">进入管理员后台</el-button>
+                  <a v-if="isAdmin" class="el-button el-button--primary is-plain admin-link" href="/admin">进入管理员后台</a>
                   <el-button plain @click="openSettingsDialog">设置</el-button>
                   <el-button plain @click="logout">退出账号，重新登录</el-button>
                 </div>
@@ -489,17 +490,28 @@
 
     <div v-else class="admin-shell">
       <aside class="admin-sidebar">
-        <div>
-          <h1 class="summary-title">管理员后台</h1>
-          <p class="summary-subtitle">按用户查看列表、反馈和时间表；访问分析由账号中心统一提供。</p>
+        <div class="console-title"><img src="/assets/favicon.png" alt="" width="36" height="36">
+          <div><strong>To-Do List</strong><h1>管理员后台</h1></div>
         </div>
-        <nav class="admin-nav">
-          <button class="admin-nav-button" :class="{ active: adminSection === 'users' }" type="button" @click="switchAdminSection('users')">用户列表</button>
-          <button class="admin-nav-button" :class="{ active: adminSection === 'feedback' }" type="button" @click="switchAdminSection('feedback')">用户反馈</button>
-          <a class="admin-nav-button" href="https://auth.nethub.wiki/admin/analytics?site=todo">访问分析 ↗</a>
-          <button class="admin-nav-button" :class="{ active: adminSection === 'aiUsage' }" type="button" @click="switchAdminSection('aiUsage')">Token 使用情况</button>
-          <button class="admin-nav-button" :class="{ active: adminSection === 'installerDownloads' }" type="button" @click="switchAdminSection('installerDownloads')">下载统计</button>
-          <button class="admin-nav-button" :class="{ active: adminSection === 'timeline' }" type="button" @click="switchAdminSection('timeline')">用户时间表</button>
+        <nav class="admin-nav" aria-label="管理员后台">
+          <a class="admin-nav-button" :aria-current="adminSection === 'users' ? 'page' : null" :class="{ active: adminSection === 'users' }" href="/admin">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M9 10a4 4 0 1 1 0-8 4 4 0 1 1 0 8 M16 3q6 3 0 7 M18 14q4 1 4 7"/></svg><span>用户列表</span>
+          </a>
+          <a class="admin-nav-button" :aria-current="adminSection === 'feedback' ? 'page' : null" :class="{ active: adminSection === 'feedback' }" href="/admin/feedback">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h18v13H9l-6 4z M7 9h10 M7 13h6"/></svg><span>用户反馈</span>
+          </a>
+          <a class="admin-nav-button" :aria-current="adminSection === 'timeline' ? 'page' : null" :class="{ active: adminSection === 'timeline' }" href="/admin/timeline">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v16H3z M7 3v4 M17 3v4 M3 10h18 M8 15h4"/></svg><span>用户时间表</span>
+          </a>
+          <a class="admin-nav-button" :aria-current="adminSection === 'aiUsage' ? 'page' : null" :class="{ active: adminSection === 'aiUsage' }" href="/admin/tokens">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span>Token 用量</span>
+          </a>
+          <a class="admin-nav-button" :aria-current="adminSection === 'installerDownloads' ? 'page' : null" :class="{ active: adminSection === 'installerDownloads' }" href="/admin/downloads">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12 M6 9l6 6 6-6 M3 16v5h18v-5"/></svg><span>下载统计</span>
+          </a>
+          <a class="admin-nav-button" href="https://auth.nethub.wiki/admin/analytics?site=todo">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3v18h18 M8 16v-4 M13 16V5 M18 16V9"/></svg><span>访问分析 ↗</span>
+          </a>
         </nav>
         <div class="admin-sidebar-footer">
           <div class="auth-status">当前管理员：{{ currentUser ? currentUser.nickname : '' }}</div>
@@ -510,7 +522,7 @@
               <option value="en">English</option>
             </select>
           </label>
-          <el-button plain @click="exitAdminMode">返回主页</el-button>
+          <a class="admin-back" href="/">← 返回主页</a>
         </div>
       </aside>
 
@@ -519,28 +531,46 @@
           <div class="admin-panel-header">
             <div>
               <h2>用户列表</h2>
-              <p>查看所有用户的任务数量、每日安排数量和最近活动。</p>
+              <p>查看用户的任务、每日安排和习惯数量。</p>
             </div>
             <el-button plain @click="loadAdminUsers">刷新</el-button>
           </div>
-          <el-table :data="paginatedAdminUsers" style="width: 100%;">
-            <el-table-column prop="id" label="ID" width="80"></el-table-column>
+          <div class="admin-search">
+            <el-input v-model="adminSearch" clearable placeholder="搜索用户名、昵称或 ID" aria-label="搜索用户" @input="adminUsersPage = 1"></el-input>
+            <span>{{ filteredAdminUsers.length }} / {{ adminUsers.length }}</span>
+          </div>
+          <el-table class="admin-data" :data="paginatedAdminUsers" style="width: 100%;">
+            <el-table-column prop="id" label="ID" width="80">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.id }}</template>
+            </el-table-column>
             <el-table-column label="头像" width="78">
-              <template #default="{ row }">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div class="admin-user-avatar" :style="!row.avatarUrl || avatarLoadFailures[row.avatarUrl] ? adminUserAvatarStyle(row) : null">
                   <img v-if="row.avatarUrl && !avatarLoadFailures[row.avatarUrl]" :src="row.avatarUrl" alt="" @error="markAvatarFailed(row.avatarUrl)">
                   <span v-else>{{ adminUserAvatarText(row) }}</span>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="name" label="用户名" min-width="150"></el-table-column>
-            <el-table-column prop="nickname" label="昵称" min-width="130"></el-table-column>
-            <el-table-column prop="role" label="角色" width="100"></el-table-column>
-            <el-table-column prop="taskCount" label="任务" width="90"></el-table-column>
-            <el-table-column prop="scheduleItemCount" label="每日安排" width="110"></el-table-column>
-            <el-table-column prop="habitCount" label="习惯" width="90"></el-table-column>
-            <el-table-column label="操作" width="110" fixed="right">
-              <template #default="{ row }">
+            <el-table-column prop="name" label="用户名" min-width="150">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.name }}</template>
+            </el-table-column>
+            <el-table-column prop="nickname" label="昵称" min-width="130">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.nickname }}</template>
+            </el-table-column>
+            <el-table-column prop="role" label="角色" width="100">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.role }}</template>
+            </el-table-column>
+            <el-table-column prop="taskCount" label="任务" width="90">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.taskCount }}</template>
+            </el-table-column>
+            <el-table-column prop="scheduleItemCount" label="每日安排" width="110">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.scheduleItemCount }}</template>
+            </el-table-column>
+            <el-table-column prop="habitCount" label="习惯" width="90">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ row.habitCount }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="110">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <el-button
                   size="small"
                   type="danger"
@@ -557,7 +587,7 @@
             <el-pagination
               background
               layout="prev, pager, next, total"
-              :total="adminUsers.length"
+              :total="filteredAdminUsers.length"
               :page-size="adminUsersPageSize"
               :current-page="adminUsersPage"
               @current-change="adminUsersPage = $event"
@@ -589,32 +619,32 @@
               <el-button type="primary" plain @click="saveAdminFeedbackLimit">保存未回复上限</el-button>
             </div>
           </div>
-          <el-table :data="adminFeedback" style="width: 100%;">
+          <el-table class="admin-data" :data="adminFeedback" style="width: 100%;">
             <el-table-column label="时间" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ formatDateTime(row.createdAt) }}</template>
             </el-table-column>
-            <el-table-column label="用户" min-width="180">
-              <template #default="{ row }">
+            <el-table-column label="用户" min-width="132">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 {{ row.user ? `${row.user.username}（${row.user.nickname}）` : row.userId }}
               </template>
             </el-table-column>
             <el-table-column label="状态" width="100">
-              <template #default="{ row }">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <el-tag :type="feedbackStatusType(row.status)" effect="plain">{{ feedbackStatusLabel(row.status) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="反馈内容" min-width="260">
-              <template #default="{ row }">
+            <el-table-column label="反馈内容" min-width="228">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div class="feedback-table-text">{{ row.content }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="管理员回复" min-width="260">
-              <template #default="{ row }">
+            <el-table-column label="管理员回复" min-width="228">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div class="feedback-table-text">{{ row.adminReply || '—' }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="180" fixed="right">
-              <template #default="{ row }">
+            <el-table-column label="操作" width="180">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <el-button size="small" type="primary" plain @click="openAdminFeedbackReply(row)">
                   {{ row.adminReply ? '编辑回复' : '回复' }}
                 </el-button>
@@ -705,7 +735,7 @@
                   </g>
                 </svg>
                 <div v-if="adminAiUsageHoverPoint" class="traffic-chart-tooltip" :style="aiUsageHoverStyle">
-                  <div class="traffic-tooltip-time">{{ formatTrafficTooltipTime(adminAiUsageHoverPoint.date) }}</div>
+                  <div class="traffic-tooltip-time">{{ formatTrafficDate(adminAiUsageHoverPoint.date, true) }}</div>
                   <div>输入 {{ formatTokenCount(adminAiUsageHoverPoint.promptTokens) }}</div>
                   <div>输出 {{ formatTokenCount(adminAiUsageHoverPoint.completionTokens) }}</div>
                   <div>调用 {{ formatTokenCount(adminAiUsageHoverPoint.calls) }} 次</div>
@@ -768,66 +798,75 @@
             </section>
           </div>
 
-          <el-table :data="adminAiUsage.users" style="width: 100%;">
-            <el-table-column label="用户" min-width="180">
-              <template #default="{ row }">
+          <el-table class="admin-data" :data="adminAiUsage.users" style="width: 100%;">
+            <el-table-column label="用户" min-width="132">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 {{ row.user ? `${row.user.name}（${row.user.nickname}）` : '—' }}
               </template>
             </el-table-column>
-            <el-table-column label="窗口内用量" min-width="180">
-              <template #default="{ row }">
+            <el-table-column label="窗口内用量" min-width="140">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div>{{ aiWindowUsageText(row.windowUsage) }}</div>
                 <div class="traffic-muted">总 {{ aiUserTotalUsageText(row.totalUsage) }} · 窗口 {{ formatTokenCount(row.windowUsage ? row.windowUsage.calls : 0) }} 次</div>
               </template>
             </el-table-column>
-            <el-table-column label="有效限制" min-width="220">
-              <template #default="{ row }">{{ aiLimitText(row.effectiveLimit) }}</template>
+            <el-table-column label="有效限制" min-width="147">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ aiLimitText(row.effectiveLimit) }}</template>
             </el-table-column>
-            <el-table-column label="来源" width="110">
-              <template #default="{ row }">
+            <el-table-column label="来源" width="82">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <el-tag :type="aiLimitSourceType(row)" effect="plain">{{ aiLimitSourceLabel(row) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="最近使用" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.lastUsedAt) }}</template>
+            <el-table-column label="最近使用" min-width="113">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ formatDateTime(row.lastUsedAt) }}</template>
             </el-table-column>
-            <el-table-column label="单用户限制" min-width="420" fixed="right">
-              <template #default="{ row }">
+            <el-table-column label="单用户限制" min-width="395">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div
                   v-if="row.user && adminAiUserLimitDrafts[String(row.user.id)]"
                   class="ai-user-limit-editor"
                 >
                   <div class="ai-user-limit-fields">
-                    <el-input-number
-                      v-model="adminAiUserLimitDrafts[String(row.user.id)].windowHours"
-                      size="small"
-                      :min="1"
-                      :max="8760"
-                      :step="1"
-                      step-strictly
-                      controls-position="right"
-                      aria-label="窗口小时数"
-                    ></el-input-number>
-                    <el-input-number
-                      v-model="adminAiUserLimitDrafts[String(row.user.id)].inputTokenLimit"
-                      size="small"
-                      :min="1"
-                      :max="10000000000"
-                      :step="1000"
-                      step-strictly
-                      controls-position="right"
-                      aria-label="输入 token 上限"
-                    ></el-input-number>
-                    <el-input-number
-                      v-model="adminAiUserLimitDrafts[String(row.user.id)].outputTokenLimit"
-                      size="small"
-                      :min="1"
-                      :max="10000000000"
-                      :step="1000"
-                      step-strictly
-                      controls-position="right"
-                      aria-label="输出 token 上限"
-                    ></el-input-number>
+                    <label>
+                      <span>窗口小时数</span>
+                      <el-input-number
+                        v-model="adminAiUserLimitDrafts[String(row.user.id)].windowHours"
+                        size="small"
+                        :min="1"
+                        :max="8760"
+                        :step="1"
+                        step-strictly
+                        controls-position="right"
+                        aria-label="窗口小时数"
+                      ></el-input-number>
+                    </label>
+                    <label>
+                      <span>输入 token 上限</span>
+                      <el-input-number
+                        v-model="adminAiUserLimitDrafts[String(row.user.id)].inputTokenLimit"
+                        size="small"
+                        :min="1"
+                        :max="10000000000"
+                        :step="1000"
+                        step-strictly
+                        controls-position="right"
+                        aria-label="输入 token 上限"
+                      ></el-input-number>
+                    </label>
+                    <label>
+                      <span>输出 token 上限</span>
+                      <el-input-number
+                        v-model="adminAiUserLimitDrafts[String(row.user.id)].outputTokenLimit"
+                        size="small"
+                        :min="1"
+                        :max="10000000000"
+                        :step="1000"
+                        step-strictly
+                        controls-position="right"
+                        aria-label="输出 token 上限"
+                      ></el-input-number>
+                    </label>
                   </div>
                   <div class="ai-user-limit-actions">
                     <el-button size="small" type="primary" plain @click="saveAdminAiUserLimit(row)">保存</el-button>
@@ -905,7 +944,7 @@
                   </g>
                 </svg>
                 <div v-if="adminInstallerDownloadsHoverPoint" class="traffic-chart-tooltip" :style="installerDownloadHoverStyle">
-                  <div class="traffic-tooltip-time">{{ formatTrafficTooltipTime(adminInstallerDownloadsHoverPoint.date) }}</div>
+                  <div class="traffic-tooltip-time">{{ formatTrafficDate(adminInstallerDownloadsHoverPoint.date, true) }}</div>
                   <div>生成 {{ formatTokenCount(adminInstallerDownloadsHoverPoint.linkCount) }} 次</div>
                 </div>
                 <div class="traffic-chart-labels">
@@ -951,56 +990,62 @@
             </section>
           </div>
 
-          <el-table :data="adminInstallerDownloads.users" style="width: 100%;">
-            <el-table-column label="用户" min-width="180">
-              <template #default="{ row }">
+          <el-table class="admin-data" :data="adminInstallerDownloads.users" style="width: 100%;">
+            <el-table-column label="用户" min-width="132">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 {{ row.user ? `${row.user.name}（${row.user.nickname}）` : '—' }}
               </template>
             </el-table-column>
             <el-table-column label="窗口内生成" min-width="150">
-              <template #default="{ row }">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div>{{ installerDownloadWindowUsageText(row.windowUsage) }}</div>
                 <div class="traffic-muted">累计 {{ formatTokenCount(row.totalLinks || 0) }} 次</div>
               </template>
             </el-table-column>
             <el-table-column label="有效限制" min-width="180">
-              <template #default="{ row }">{{ installerDownloadLimitText(row.effectiveLimit) }}</template>
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ installerDownloadLimitText(row.effectiveLimit) }}</template>
             </el-table-column>
-            <el-table-column label="来源" width="110">
-              <template #default="{ row }">
+            <el-table-column label="来源" width="82">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <el-tag :type="aiLimitSourceType(row)" effect="plain">{{ aiLimitSourceLabel(row) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="最近生成" min-width="160">
-              <template #default="{ row }">{{ formatDateTime(row.lastGeneratedAt) }}</template>
+            <el-table-column label="最近生成" min-width="113">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>{{ formatDateTime(row.lastGeneratedAt) }}</template>
             </el-table-column>
-            <el-table-column label="单用户限制" min-width="340" fixed="right">
-              <template #default="{ row }">
+            <el-table-column label="单用户限制" min-width="340">
+              <template #default="{ row, column }"><span class="compact-label">{{ column.label }}</span>
                 <div
                   v-if="row.user && adminInstallerDownloadUserLimitDrafts[String(row.user.id)]"
                   class="ai-user-limit-editor"
                 >
                   <div class="ai-user-limit-fields installer-download-limit-fields">
-                    <el-input-number
-                      v-model="adminInstallerDownloadUserLimitDrafts[String(row.user.id)].windowHours"
-                      size="small"
-                      :min="1"
-                      :max="8760"
-                      :step="1"
-                      step-strictly
-                      controls-position="right"
-                      aria-label="窗口小时数"
-                    ></el-input-number>
-                    <el-input-number
-                      v-model="adminInstallerDownloadUserLimitDrafts[String(row.user.id)].linkLimit"
-                      size="small"
-                      :min="1"
-                      :max="1000000"
-                      :step="1"
-                      step-strictly
-                      controls-position="right"
-                      aria-label="生成次数上限"
-                    ></el-input-number>
+                    <label>
+                      <span>窗口小时数</span>
+                      <el-input-number
+                        v-model="adminInstallerDownloadUserLimitDrafts[String(row.user.id)].windowHours"
+                        size="small"
+                        :min="1"
+                        :max="8760"
+                        :step="1"
+                        step-strictly
+                        controls-position="right"
+                        aria-label="窗口小时数"
+                      ></el-input-number>
+                    </label>
+                    <label>
+                      <span>生成次数上限</span>
+                      <el-input-number
+                        v-model="adminInstallerDownloadUserLimitDrafts[String(row.user.id)].linkLimit"
+                        size="small"
+                        :min="1"
+                        :max="1000000"
+                        :step="1"
+                        step-strictly
+                        controls-position="right"
+                        aria-label="生成次数上限"
+                      ></el-input-number>
+                    </label>
                   </div>
                   <div class="ai-user-limit-actions">
                     <el-button size="small" type="primary" plain @click="saveAdminInstallerDownloadUserLimit(row)">保存</el-button>
@@ -2297,7 +2342,7 @@
 
   <script src="./vendor/vue.global.prod.js"></script>
   <script src="./vendor/element-plus.full.min.js"></script>
-  <script src="./i18n.js?v=school-20261217"></script>
-  <script src="./app.js?v=school-20261217-feedback"></script>
+  <script src="./i18n.js?v=school-20261217-admin"></script>
+  <script src="./app.js?v=school-20261217-admin"></script>
 </body>
 </html>
